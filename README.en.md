@@ -1,0 +1,97 @@
+# bpurt
+
+[中文](README.md)
+
+bpurt runs compiled BPU models (`.hbm`) on D-Robotics RDK S100 / S100P / S600 boards. It goes through the public headers of libbpu, the board's user-space driver library, alone: no libdnn, libhbrt4 or libhbtl.
+
+- **Parses model files itself**: graphs, tensors, nodes, memory spaces and relocations. A file is copied into BPU memory once, and its graphs share the weights.
+- **Builds task descriptors itself**: each BPU node is one libbpu task whose descriptor is built at load time and then only resubmitted.
+- **Runs CPU nodes itself**: the CPU nodes between BPU segments run on bpurt's own NEON kernels, bit-identical to the vendor's.
+- **Coexists with libdnn**: both keep working in the same process.
+- **Streams and events**: queue BPU and CPU work asynchronously, in the manner of CUDA streams.
+- **bputop**: a BPU monitor in the manner of nvtop, reading only /proc and sysfs.
+
+## What it runs
+
+| Board | Files | Notes |
+|---|---|---|
+| S100P, S100 (1 BPU core) | nash-m, nash-e | |
+| S600 (4 BPU cores) | nash-p | including graphs compiled for several cores |
+
+- **CPU operators**: MatMul (f32), quantize / dequantize, Cast, ReduceSum, Softmax, Resize2dBilinearNHWC, Greater, ScatterND, GatherND, and nodes that only re-view bytes.
+- **Image inputs**: the luma and chroma planes of NV12, with row strides given at run time. Files for the S100 / S100P need 32-byte alignment, files for the S600 need 64.
+- **Quantised tensors**: the s16 inputs, caches and logits from the vendor's LLM toolchain, with the scales libdnn gives.
+
+Anything it does not recognise is refused at load, with the reason; nothing is run on a guess. `bpurt::Model::describe()` lists, without loading the file, whether each graph can run.
+
+## Build (on the board)
+
+```bash
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+cmake --install build --prefix "$CONDA_PREFIX"   # or any prefix
+```
+
+Other projects use `find_package(bpurt)` and link `bpurt::bpurt`, or pkg-config `bpurt`. libbpu is looked for under `/usr/hobot`; change it with `-DBPURT_BPU_ROOT`.
+
+bpurt is a shared library, and has to be: a process must hold one copy of it, which owns the BPU core handle, the record of all BPU memory and the turn-taking between multi-core graphs.
+
+## Use
+
+```cpp
+#include <bpurt/bpurt.h>
+
+auto model = bpurt::Model::open("yolo.hbm");
+bpurt::Graph g(model, model->graphNames()[0]);
+
+std::memcpy(g.inputData(0), pixels, g.input(0).byte_size);
+bpurt::RunOptions o;
+o.clean_inputs = true;   // write the CPU's input back to memory
+g.run(o);                // outputs are invalidated: read them
+const float* out = static_cast<const float*>(g.outputData(0));
+```
+
+Inputs and outputs live in `bpurt::Buffer`s. `Buffer::create()` allocates through libbpu. `Buffer::wrap()` uses memory from the vendor's hb_mem allocators without copying it: UCP, a decoder's or the camera's frames. One Buffer can be bound to an output of one graph and an input of another, which is how an LLM's decode and prefill pass their caches back and forth.
+
+### Streams and events
+
+```cpp
+bpurt::Stream s;
+bpurt::Event done;
+bpurt::LaunchArgs a;
+a.inputs = {{0, frame}};        // the input buffer for this run
+a.run.clean_inputs = true;
+s.launch(g, a);                 // runs after the work queued before it
+s.host([&] { postprocess(g.outputData(0)); });   // then this, on the stream's thread
+s.record(done);
+// ... the host carries on
+s.synchronize();                // waits; throws if anything failed
+```
+
+- Work on one stream runs in order. Different streams run concurrently; events order and time work across them.
+- Failures are sticky: later work is skipped, events recorded are marked failed, and `synchronize()` throws once, after which the stream is usable again.
+- The rules are in `include/bpurt/stream.h`.
+
+### Memory and load
+
+`bpurt::bpuMemory()` and `bpurt::bpuStatus()` read /proc and sysfs and allocate nothing. `bputop` is built on them:
+
+```bash
+bputop            # interactive: q quits, s changes the sort, +/- the interval
+bputop --once     # print once
+bputop --json     # machine-readable
+```
+
+## Tests (on the board)
+
+| Program | What it checks |
+|---|---|
+| `bpurt_compare` | every output against libdnn, byte for byte; timing, soak and failure paths (`tests/compare.cc`) |
+| `tests/board_test.sh` | the above over a set of models |
+| `bpurt_stream_test` | streams and events give what plain runs give; ordering, cross-stream waits, failure propagation |
+| `bpurt_kernels_vs_stock` | the CPU kernels against the vendor's, called directly (needs the vendor's kernel headers) |
+| `bpurt_desc_dump` | writes the task descriptors built for a graph, without running it |
+
+## License
+
+Apache-2.0

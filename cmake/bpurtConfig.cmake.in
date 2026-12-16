@@ -1,0 +1,9 @@
+@PACKAGE_INIT@
+
+# bpurt — runs compiled BPU graphs (.hbm) through libbpu alone. Provides bpurt::bpurt.
+include(CMakeFindDependencyMacro)
+find_dependency(Threads)
+
+include("${CMAKE_CURRENT_LIST_DIR}/bpurtTargets.cmake")
+
+check_required_components(bpurt)

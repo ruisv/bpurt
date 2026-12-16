@@ -1,0 +1,120 @@
+cmake_minimum_required(VERSION 3.22)
+project(bpurt LANGUAGES CXX VERSION 0.1.0)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
+endif()
+
+include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
+list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
+
+# ── libbpu: the board's user-space BPU driver library, the only vendor code bpurt uses ──
+set(BPURT_BPU_ROOT "/usr/hobot" CACHE PATH "directory holding include/hb_bpu.h and lib/libbpu.so")
+find_path(BPURT_BPU_INCLUDE hb_bpu.h HINTS "${BPURT_BPU_ROOT}/include")
+find_library(BPURT_BPU_LIB NAMES bpu HINTS "${BPURT_BPU_ROOT}/lib")
+find_package(Threads REQUIRED)
+
+# ── bpurt::status — BPU memory and load, read from /proc and sysfs (no libbpu) ──
+add_library(bpurt_status STATIC src/status.cc)
+set_target_properties(bpurt_status PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_include_directories(bpurt_status PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
+
+# ── bputop ──
+option(BPURT_BUILD_BPUTOP "Build bputop, the BPU monitor" ON)
+if(BPURT_BUILD_BPUTOP AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_executable(bputop tools/bputop.cc)
+  target_link_libraries(bputop PRIVATE bpurt_status)
+  target_compile_definitions(bputop PRIVATE BPUTOP_VERSION="${PROJECT_VERSION}")
+  install(TARGETS bputop RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+endif()
+
+if(NOT (BPURT_BPU_INCLUDE AND BPURT_BPU_LIB))
+  message(WARNING "bpurt: libbpu not found (set -DBPURT_BPU_ROOT) — only bputop is built. "
+                  "This is expected off the board.")
+  return()
+endif()
+
+# ── bpurt — the runtime ──
+# A shared library on purpose: a process must hold one copy of it. The copy owns the BPU core
+# handle, the record of every BPU allocation (released at exit) and the turn-taking between
+# multi-core graphs; two static copies in one process (say, two libraries that each linked
+# one) would each think they are alone.
+add_library(bpurt SHARED
+  src/hbm_file.cc src/descriptor.cc src/bpu.cc src/model.cc src/graph.cc src/image.cc
+  src/cpu_kernels.cc src/cpu_nodes.cc src/stream.cc src/status.cc)
+add_library(bpurt::bpurt ALIAS bpurt)
+set_target_properties(bpurt PROPERTIES VERSION ${PROJECT_VERSION} SOVERSION ${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR})
+target_include_directories(bpurt PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
+target_include_directories(bpurt PRIVATE src)
+target_include_directories(bpurt SYSTEM PRIVATE "${BPURT_BPU_INCLUDE}")
+target_link_libraries(bpurt PRIVATE "${BPURT_BPU_LIB}" PUBLIC Threads::Threads)
+# The vendor's CPU kernels round every multiply and add on its own; a fused multiply-add
+# would round once and change the last bit (src/cpu_kernels.h).
+set_source_files_properties(src/cpu_kernels.cc PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
+  target_compile_options(bpurt PRIVATE -O3 -march=armv8.2-a)
+endif()
+
+# ── tests that need the board (tests/) ──
+option(BPURT_BUILD_TESTS "Build the board tests" ON)
+if(BPURT_BUILD_TESTS)
+  # the descriptor builder, without running anything (tests/desc_dump.cc)
+  add_executable(bpurt_desc_dump tests/desc_dump.cc)
+  target_include_directories(bpurt_desc_dump PRIVATE src)
+  target_link_libraries(bpurt_desc_dump PRIVATE bpurt)
+
+  # streams and events against plain runs (tests/stream_test.cc)
+  add_executable(bpurt_stream_test tests/stream_test.cc)
+  target_link_libraries(bpurt_stream_test PRIVATE bpurt)
+
+  # against the vendor runtime: bit-exactness, timing, soak, priority (tests/compare.cc)
+  find_package(Hobot QUIET)
+  if(Hobot_FOUND)
+    add_executable(bpurt_compare tests/compare.cc)
+    target_include_directories(bpurt_compare PRIVATE src)   # the module's test hooks
+    target_include_directories(bpurt_compare SYSTEM PRIVATE "${BPURT_BPU_INCLUDE}")
+    target_link_libraries(bpurt_compare PRIVATE bpurt hobot::dnn)
+  endif()
+
+  # the CPU kernels against the vendor's own, called directly (tests/kernels_vs_stock.cc).
+  # Needs the runtime's kernel headers (ude/, hbtl/), which the board image does not carry.
+  set(BPURT_HBTL_INCLUDE_DIR "" CACHE PATH "directory holding the hobot kernel headers ude/ and hbtl/")
+  if(Hobot_FOUND AND BPURT_HBTL_INCLUDE_DIR)
+    find_path(BPURT_HBTL_INCLUDE hbtl/internal/Dispatch/Dispatcher.h
+      HINTS "${BPURT_HBTL_INCLUDE_DIR}" NO_DEFAULT_PATH)
+    find_library(BPURT_HBTL_LIB NAMES hbtl HINTS "${HOBOT_LIB_DIR}" PATHS "${HOBOT_SYSTEM_LIB_DIR}")
+    if(BPURT_HBTL_INCLUDE AND BPURT_HBTL_LIB)
+      add_executable(bpurt_kernels_vs_stock tests/kernels_vs_stock.cc)
+      target_include_directories(bpurt_kernels_vs_stock PRIVATE src)
+      target_include_directories(bpurt_kernels_vs_stock SYSTEM PRIVATE "${BPURT_HBTL_INCLUDE}")
+      target_link_libraries(bpurt_kernels_vs_stock PRIVATE bpurt hobot::dnn "${BPURT_HBTL_LIB}")
+      target_link_options(bpurt_kernels_vs_stock PRIVATE -Wl,--allow-shlib-undefined)
+    endif()
+  endif()
+endif()
+
+# ── install: headers, library, CMake package (find_package(bpurt)), pkg-config ──
+set(BPURT_CMAKE_DIR ${CMAKE_INSTALL_LIBDIR}/cmake/bpurt)
+install(DIRECTORY include/bpurt DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+install(TARGETS bpurt EXPORT bpurtTargets
+  LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+  ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+install(EXPORT bpurtTargets NAMESPACE bpurt:: DESTINATION ${BPURT_CMAKE_DIR})
+configure_package_config_file(cmake/bpurtConfig.cmake.in
+  "${CMAKE_CURRENT_BINARY_DIR}/bpurtConfig.cmake" INSTALL_DESTINATION ${BPURT_CMAKE_DIR})
+write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/bpurtConfigVersion.cmake"
+  COMPATIBILITY SameMinorVersion)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/bpurtConfig.cmake"
+              "${CMAKE_CURRENT_BINARY_DIR}/bpurtConfigVersion.cmake"
+        DESTINATION ${BPURT_CMAKE_DIR})
+configure_file(cmake/bpurt.pc.in "${CMAKE_CURRENT_BINARY_DIR}/bpurt.pc" @ONLY)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/bpurt.pc" DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig)
+
+message(STATUS "bpurt ${PROJECT_VERSION}: libbpu ${BPURT_BPU_LIB}")

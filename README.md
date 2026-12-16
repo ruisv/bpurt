@@ -1,0 +1,97 @@
+# bpurt
+
+[English](README.en.md)
+
+bpurt 在 D-Robotics RDK S100 / S100P / S600 上运行编译好的 BPU 模型（`.hbm`）。它只经过板子自带的用户态驱动库 libbpu 的公开头文件，不使用 libdnn、libhbrt4、libhbtl。
+
+- **模型文件自己解析**：图、张量、节点、内存空间、重定位都由 bpurt 读出。整个文件只拷进 BPU 内存一次，同一文件里的各张图共用权重。
+- **任务描述符自己生成**：每个 BPU 节点对应一个 libbpu 任务，描述符在加载时建好，之后只重复提交。
+- **CPU 节点自己算**：BPU 段之间的 CPU 节点用 bpurt 自己的 NEON 核，结果与厂商的核逐位相同。
+- **与 libdnn 共存**：同一进程里两者都能正常工作。
+- **流和事件**：类似 CUDA stream，可以把 BPU 和 CPU 的工作异步排队。
+- **bputop**：BPU 监视器，类似 nvtop，只读 /proc 和 sysfs。
+
+## 支持范围
+
+| 板子 | 文件 | 说明 |
+|---|---|---|
+| S100P、S100（1 个 BPU 核） | nash-m、nash-e | |
+| S600（4 个 BPU 核） | nash-p | 包括多核编译的图 |
+
+- **CPU 算子**：MatMul（f32）、quantize / dequantize、Cast、ReduceSum、Softmax、Resize2dBilinearNHWC、Greater、ScatterND、GatherND，以及只改视图的节点。
+- **图像输入**：NV12 的亮度、色度两个平面，行距在运行时给。S100 / S100P 的文件要求 32 字节对齐，S600 的要求 64 字节。
+- **量化张量**：厂商 LLM 工具链产出的 s16 输入、缓存和 logits，scale 与 libdnn 给出的一致。
+
+遇到不认识的东西就在加载时拒绝，并说明原因，不会猜着运行。`bpurt::Model::describe()` 可以在不加载的情况下列出每张图能不能跑。
+
+## 构建（在板子上）
+
+```bash
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+cmake --install build --prefix "$CONDA_PREFIX"   # 或任何前缀
+```
+
+其他工程用 `find_package(bpurt)` 后链接 `bpurt::bpurt`，或者用 pkg-config `bpurt`。libbpu 默认在 `/usr/hobot`，可用 `-DBPURT_BPU_ROOT` 改。
+
+bpurt 是共享库，而且必须是：一个进程只能有一份，它持有 BPU 核句柄、所有 BPU 内存的记录和多核图之间的轮转。
+
+## 用法
+
+```cpp
+#include <bpurt/bpurt.h>
+
+auto model = bpurt::Model::open("yolo.hbm");
+bpurt::Graph g(model, model->graphNames()[0]);
+
+std::memcpy(g.inputData(0), pixels, g.input(0).byte_size);
+bpurt::RunOptions o;
+o.clean_inputs = true;   // 把 CPU 写的输入刷回内存
+g.run(o);                // 输出已经 invalidate，可以直接读
+const float* out = static_cast<const float*>(g.outputData(0));
+```
+
+输入输出放在 `bpurt::Buffer` 里。`Buffer::create()` 通过 libbpu 分配。`Buffer::wrap()` 可以不拷贝地使用厂商 hb_mem 分配器的内存，比如 UCP、解码器或相机的帧。同一个 Buffer 可以绑到一张图的输出和另一张图的输入，LLM 的 decode 和 prefill 就是这样交换缓存的。
+
+### 流和事件
+
+```cpp
+bpurt::Stream s;
+bpurt::Event done;
+bpurt::LaunchArgs a;
+a.inputs = {{0, frame}};        // 本次运行用这块输入
+a.run.clean_inputs = true;
+s.launch(g, a);                 // 在前面排队的工作之后运行
+s.host([&] { postprocess(g.outputData(0)); });   // 然后在流的线程里执行这个
+s.record(done);
+// ... 主线程继续做别的
+s.synchronize();                // 等待；有失败就抛出
+```
+
+- 同一个流里的工作按顺序执行。不同流之间并发，用事件来排先后和计时。
+- 失败会粘住：之后的工作跳过，记录的事件标为失败，`synchronize()` 抛出一次后流恢复可用。
+- 规则见 `include/bpurt/stream.h`。
+
+### 内存与负载
+
+`bpurt::bpuMemory()` 和 `bpurt::bpuStatus()` 只读 /proc 和 sysfs，不分配内存。`bputop` 用的就是它们：
+
+```bash
+bputop            # 交互界面：q 退出，s 切换排序，+/- 调刷新间隔
+bputop --once     # 打印一次
+bputop --json     # 机器可读
+```
+
+## 测试（在板子上）
+
+| 程序 | 内容 |
+|---|---|
+| `bpurt_compare` | 与 libdnn 逐字节比较每个输出，另测计时、长时间运行、失败路径（`tests/compare.cc`） |
+| `tests/board_test.sh` | 对一批模型跑上面这些 |
+| `bpurt_stream_test` | 流和事件的结果与同步运行一致；顺序、跨流等待、失败传递 |
+| `bpurt_kernels_vs_stock` | CPU 核与厂商的核直接对比（需要厂商 kernel 头文件） |
+| `bpurt_desc_dump` | 不运行，只输出生成的任务描述符 |
+
+## 许可
+
+Apache-2.0

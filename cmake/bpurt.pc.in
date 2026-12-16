@@ -1,0 +1,9 @@
+prefix=@CMAKE_INSTALL_PREFIX@
+libdir=${prefix}/@CMAKE_INSTALL_LIBDIR@
+includedir=${prefix}/@CMAKE_INSTALL_INCLUDEDIR@
+
+Name: bpurt
+Description: Runs compiled BPU graphs (.hbm) through libbpu alone
+Version: @PROJECT_VERSION@
+Libs: -L${libdir} -lbpurt
+Cflags: -I${includedir}

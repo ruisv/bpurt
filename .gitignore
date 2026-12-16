@@ -1,0 +1,18 @@
+# Private / local development context — never commit (the repository is public).
+# NOTE: gitignore has no inline comments — a '#' after a pattern is literal.
+
+# agent instructions and settings
+.claude/
+.agents/
+AGENTS.md
+CLAUDE.md
+CLAUDE.local.md
+# machine table, plans and debugging records (private)
+docs/INFRA.md
+docs/PLAN.md
+docs/DESIGN.md
+
+build*/
+__pycache__/
+*.pyc
+.DS_Store
