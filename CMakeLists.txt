@@ -46,7 +46,7 @@ endif()
 # one) would each think they are alone.
 add_library(bpurt SHARED
   src/hbm_file.cc src/descriptor.cc src/bpu.cc src/model.cc src/graph.cc src/image.cc
-  src/cpu_kernels.cc src/cpu_nodes.cc src/stream.cc src/status.cc)
+  src/cpu_kernels.cc src/cpu_nodes.cc src/stream.cc src/trace.cc src/status.cc)
 add_library(bpurt::bpurt ALIAS bpurt)
 set_target_properties(bpurt PROPERTIES VERSION ${PROJECT_VERSION} SOVERSION ${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR})
 target_include_directories(bpurt PUBLIC

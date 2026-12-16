@@ -11,6 +11,7 @@
 
 #include "bpu.h"
 #include "bpurt/status.h"
+#include "tracing.h"
 
 namespace bpurt {
 
@@ -125,16 +126,24 @@ struct Stream::Impl {
         g.run(it.args.run);
         return;
       }
-      case Item::kHost:
-        if (!failed) it.fn();
+      case Item::kHost: {
+        if (failed) return;
+        const auto t = Clock::now();
+        it.fn();
+        if (detail::traceOn()) detail::traceSpan("stream", "host function", t, Clock::now(), "\"stream\":\"" + detail::traceEscape(opt.name) + "\"");
         return;
+      }
       case Item::kRecord:
         it.event->reach(it.gen, failed);
         return;
-      case Item::kWait:
+      case Item::kWait: {
         if (failed) return;
-        if (it.event->await(it.gen)) throw Error("stream " + opt.name + ": an event it waited for marks failed work");
+        const auto t = Clock::now();
+        const bool bad = it.event->await(it.gen);
+        if (detail::traceOn()) detail::traceSpan("stream", "wait for event", t, Clock::now(), "\"stream\":\"" + detail::traceEscape(opt.name) + "\"");
+        if (bad) throw Error("stream " + opt.name + ": an event it waited for marks failed work");
         return;
+      }
     }
   }
 

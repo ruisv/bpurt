@@ -10,6 +10,7 @@ bpurt runs compiled BPU models (`.hbm`) on D-Robotics RDK S100 / S100P / S600 bo
 - **Coexists with libdnn**: both keep working in the same process.
 - **Streams and events**: queue BPU and CPU work asynchronously, in the manner of CUDA streams.
 - **bputop**: a BPU monitor in the manner of nvtop, reading only /proc and sysfs.
+- **Timeline**: `BPURT_TRACE=file.json` records graph runs, BPU nodes and CPU nodes for Perfetto.
 
 ## What it runs
 
@@ -71,6 +72,20 @@ s.synchronize();                // waits; throws if anything failed
 - Work on one stream runs in order. Different streams run concurrently; events order and time work across them.
 - Failures are sticky: later work is skipped, events recorded are marked failed, and `synchronize()` throws once, after which the stream is usable again.
 - The rules are in `include/bpurt/stream.h`.
+
+### Timeline (profiler)
+
+```bash
+BPURT_TRACE=trace.json ./my_app     # written when the process exits
+```
+
+Open it in Perfetto (ui.perfetto.dev) or chrome://tracing to see:
+- every graph run;
+- every BPU node, on a track per core;
+- every run of CPU nodes, named by its operators;
+- stream host functions and waits.
+
+In code, `bpurt::traceStart(path)` / `traceStop()` record just a part.
 
 ### Memory and load
 

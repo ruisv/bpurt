@@ -10,6 +10,7 @@ bpurt 在 D-Robotics RDK S100 / S100P / S600 上运行编译好的 BPU 模型（
 - **与 libdnn 共存**：同一进程里两者都能正常工作。
 - **流和事件**：类似 CUDA stream，可以把 BPU 和 CPU 的工作异步排队。
 - **bputop**：BPU 监视器，类似 nvtop，只读 /proc 和 sysfs。
+- **时间线**：`BPURT_TRACE=file.json` 记录图运行、BPU 节点和 CPU 节点，可在 Perfetto 里查看。
 
 ## 支持范围
 
@@ -71,6 +72,20 @@ s.synchronize();                // 等待；有失败就抛出
 - 同一个流里的工作按顺序执行。不同流之间并发，用事件来排先后和计时。
 - 失败会粘住：之后的工作跳过，记录的事件标为失败，`synchronize()` 抛出一次后流恢复可用。
 - 规则见 `include/bpurt/stream.h`。
+
+### 时间线（profiler）
+
+```bash
+BPURT_TRACE=trace.json ./my_app     # 进程退出时写出
+```
+
+用 Perfetto（ui.perfetto.dev）或 chrome://tracing 打开，能看到：
+- 每次图运行；
+- 每个 BPU 节点，按核分轨；
+- 每段 CPU 节点，按算子名标注；
+- 流的 host 函数和等待。
+
+代码里也可以用 `bpurt::traceStart(path)` / `traceStop()` 只录一段。
 
 ### 内存与负载
 

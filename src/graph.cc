@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 
@@ -13,6 +14,7 @@
 #include "cpu/worker_pool.h"
 #include "descriptor.h"
 #include "internal.h"
+#include "tracing.h"
 
 namespace bpurt {
 
@@ -173,6 +175,7 @@ struct Graph::Impl {
   void waitStep(size_t i);
   void releaseTurn();
   void finishRun();
+  void traceStep(size_t i, Clock::time_point start, Clock::time_point end) const;
 };
 
 namespace {
@@ -646,14 +649,17 @@ void Graph::Impl::finishRun() {
     const Step& s = plan->steps[i];
     if (s.bpu) {
       if (queued != i) submitStep(i);
+      const auto submitted = queuedAt;
       waitStep(i);
-      st.bpu_ms += msSince(queuedAt);
+      st.bpu_ms += msSince(submitted);
       ++st.bpu_segments;
+      if (traceOn()) traceStep(i, submitted, Clock::now());
     } else {
       const auto t = Clock::now();
       runRegion(regions[s.index]);
       st.cpu_ms += msSince(t);
       ++st.cpu_regions;
+      if (traceOn()) traceStep(i, t, Clock::now());
     }
   }
   const RunOptions& o = pendingOptions;
@@ -670,6 +676,47 @@ void Graph::Impl::finishRun() {
   }
   st.total_ms = msSince(runStart);
   stats = st;
+  if (traceOn()) {
+    char a[160];
+    std::snprintf(a, sizeof a, "\"bpu_ms\":%.3f,\"cpu_ms\":%.3f,\"bpu_segments\":%zu,\"cpu_regions\":%zu", st.bpu_ms, st.cpu_ms,
+                  st.bpu_segments, st.cpu_regions);
+    traceSpan("graph", plan->info.name, runStart, Clock::now(), "\"model\":\"" + traceEscape(m->path) + "\"," + a);
+  }
+}
+
+// The trace span of step `i`: a BPU node on the track of each core it ran on, or the CPU
+// nodes of a region, named by their operators.
+void Graph::Impl::traceStep(size_t i, Clock::time_point start, Clock::time_point end) const {
+  const Step& s = plan->steps[i];
+  const std::string g = "\"graph\":\"" + traceEscape(plan->info.name) + "\"";
+  if (s.bpu) {
+    const std::string& name = file().nodes[plan->bpuNodes[s.index]].name;
+    for (uint32_t c = 0; c < plan->bpuCores[s.index]; ++c) traceBpu(c, name, start, end, g);
+    return;
+  }
+  const Region& r = plan->regions[s.index];
+  std::string name;
+  if (!r.ops.empty()) {
+    name = "native::MatMul";
+    if (r.ops.size() > 1) name += " x" + std::to_string(r.ops.size());
+  }
+  std::string last;
+  size_t run = 0;
+  auto flush = [&] {
+    if (last.empty()) return;
+    name += (name.empty() ? "" : ", ") + last + (run > 1 ? " x" + std::to_string(run) : "");
+  };
+  for (const auto& k : r.kernels) {
+    if (k.op == last) {
+      ++run;
+      continue;
+    }
+    flush();
+    last = k.op;
+    run = 1;
+  }
+  flush();
+  traceSpan("cpu", name.empty() ? "cpu" : name, start, end, g);
 }
 
 void Graph::submit(const RunOptions& options) {
