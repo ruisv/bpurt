@@ -169,8 +169,9 @@ std::vector<bpurt::Binding> bindings(const nb::handle& h) {
   return v;
 }
 
-bpurt::RunOptions runOptions(bool clean, bool invalidate, const std::optional<std::vector<size_t>>& only) {
+bpurt::RunOptions runOptions(bool clean, bool invalidate, const std::optional<std::vector<size_t>>& only, int timeout_ms = 0) {
   bpurt::RunOptions o;
+  o.timeout_ms = timeout_ms;
   o.clean_inputs = clean;
   o.invalidate_outputs = invalidate;
   if (only) o.invalidate = *only;
@@ -212,6 +213,7 @@ nb::dict memoryDict(const bpurt::BpuMemory& m) {
 
 NB_MODULE(_bpurt, m) {
   m.doc() = "bpurt: run compiled BPU graphs (.hbm) through libbpu alone";
+  m.attr("__version__") = bpurt::version();
   nb::exception<bpurt::Error>(m, "Error");
 
   nb::class_<TensorInfo>(m, "TensorInfo")
@@ -336,12 +338,12 @@ NB_MODULE(_bpurt, m) {
       .def("prepare", &Graph::prepare, nb::call_guard<nb::gil_scoped_release>())
       .def(
           "run",
-          [](Graph& g, bool clean_inputs, bool invalidate_outputs, std::optional<std::vector<size_t>> invalidate) {
-            const auto o = runOptions(clean_inputs, invalidate_outputs, invalidate);
+          [](Graph& g, bool clean_inputs, bool invalidate_outputs, std::optional<std::vector<size_t>> invalidate, int timeout_ms) {
+            const auto o = runOptions(clean_inputs, invalidate_outputs, invalidate, timeout_ms);
             nb::gil_scoped_release r;
             g.run(o);
           },
-          "clean_inputs"_a = true, "invalidate_outputs"_a = true, "invalidate"_a = nb::none(),
+          "clean_inputs"_a = true, "invalidate_outputs"_a = true, "invalidate"_a = nb::none(), "timeout_ms"_a = 0,
           "run once; by default inputs are cleaned first and outputs invalidated after")
       .def(
           "submit",

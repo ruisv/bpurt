@@ -636,8 +636,9 @@ void Graph::Impl::submitStep(size_t i) {
 // Wait for the BPU node of step `i`, submitted before; every task of it.
 void Graph::Impl::waitStep(size_t i) {
   const uint32_t k = plan->steps[i].index, n = plan->bpuCores[k], first = nodeDesc[k];
+  const int timeout = pendingOptions.timeout_ms > 0 ? pendingOptions.timeout_ms : opt.timeout_ms;
   for (uint32_t c = 0; c < n; ++c) {
-    const int rc = taskWait(descs[first + c].task, opt.timeout_ms);
+    const int rc = taskWait(descs[first + c].task, timeout);
     if (rc != 0) {
       for (uint32_t j = 0; j < n; ++j) taskCancel(descs[first + j].task);
       queued = SIZE_MAX;

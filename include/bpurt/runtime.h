@@ -48,7 +48,13 @@
 #include <string>
 #include <vector>
 
+#include "bpurt/version.h"
+
 namespace bpurt {
+
+/// The library's version, "major.minor.patch": the one loaded at run time, which may be newer
+/// than the BPURT_VERSION a program was compiled against.
+const char* version();
 
 namespace detail {
 struct Access;   // how the implementation reaches the private halves below
@@ -223,6 +229,8 @@ struct RunOptions {
   /// With invalidate_outputs: only these outputs (indices); empty means every one. Outputs the
   /// CPU never reads — caches passed from one graph to the next — need no invalidation.
   std::vector<size_t> invalidate;
+  /// Per BPU segment, for this run; 0: the graph's GraphOptions::timeout_ms.
+  int timeout_ms = 0;
 };
 
 struct RunStats {

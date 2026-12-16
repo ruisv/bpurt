@@ -17,6 +17,9 @@ find_path(BPURT_BPU_INCLUDE hb_bpu.h HINTS "${BPURT_BPU_ROOT}/include")
 find_library(BPURT_BPU_LIB NAMES bpu HINTS "${BPURT_BPU_ROOT}/lib")
 find_package(Threads REQUIRED)
 
+# ── version.h: BPURT_VERSION and its parts, for programs that check what they build against ──
+configure_file(cmake/version.h.in "${CMAKE_CURRENT_BINARY_DIR}/include/bpurt/version.h" @ONLY)
+
 # ── bpurt::status — BPU memory and load, read from /proc and sysfs (no libbpu) ──
 add_library(bpurt_status STATIC src/status.cc)
 set_target_properties(bpurt_status PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -51,6 +54,7 @@ add_library(bpurt::bpurt ALIAS bpurt)
 set_target_properties(bpurt PROPERTIES VERSION ${PROJECT_VERSION} SOVERSION ${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR})
 target_include_directories(bpurt PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/include>
   $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 target_include_directories(bpurt PRIVATE src)
 target_include_directories(bpurt SYSTEM PRIVATE "${BPURT_BPU_INCLUDE}")
@@ -137,6 +141,7 @@ endif()
 # ── install: headers, library, CMake package (find_package(bpurt)), pkg-config ──
 set(BPURT_CMAKE_DIR ${CMAKE_INSTALL_LIBDIR}/cmake/bpurt)
 install(DIRECTORY include/bpurt DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/include/bpurt/version.h" DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/bpurt)
 install(TARGETS bpurt EXPORT bpurtTargets
   LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
   ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})

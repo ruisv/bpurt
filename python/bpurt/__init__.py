@@ -11,6 +11,7 @@ output views. Streams and events queue work asynchronously (see `Stream`).
 """
 import numpy as _np
 
+from ._bpurt import __version__  # noqa: F401
 from ._bpurt import (  # noqa: F401
     Buffer,
     Error,

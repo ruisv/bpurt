@@ -693,6 +693,8 @@ std::vector<GraphInfo> Model::describe(const std::string& path) {
 
 // ---------------------------------------------------------------- priority
 
+const char* version() { return BPURT_VERSION; }
+
 uint32_t priorityFromUcp(int ucp) {
   // What libdnn hands libbpu for each UCP priority, observed on the board: 255 -> 2,
   // 254 -> 1, everything below -> 0. The finer UCP levels only order tasks inside UCP's own
