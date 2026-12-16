@@ -100,6 +100,34 @@ if(BPURT_BUILD_TESTS)
   endif()
 endif()
 
+# ── Python: the `bpurt` package (python/) ──
+option(BPURT_BUILD_PYTHON "Build the Python package (needs nanobind)" ON)
+if(BPURT_BUILD_PYTHON)
+  find_package(Python 3.8 COMPONENTS Interpreter Development.Module)
+  if(Python_FOUND)
+    execute_process(COMMAND "${Python_EXECUTABLE}" -m nanobind --cmake_dir
+      OUTPUT_STRIP_TRAILING_WHITESPACE OUTPUT_VARIABLE nanobind_ROOT RESULT_VARIABLE _nb_rc ERROR_QUIET)
+  endif()
+  if(Python_FOUND AND _nb_rc EQUAL 0)
+    find_package(nanobind CONFIG REQUIRED)
+    nanobind_add_module(_bpurt python/bpurt_py.cc)
+    target_link_libraries(_bpurt PRIVATE bpurt)
+    # Installed as <site-packages>/bpurt/_bpurt.so; libbpurt.so is in <prefix>/lib.
+    set_target_properties(_bpurt PROPERTIES INSTALL_RPATH "$ORIGIN/../../..")
+    # A runnable package in the build tree: build/python/bpurt (PYTHONPATH=build/python).
+    add_custom_command(TARGET _bpurt POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/python/bpurt"
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/python/bpurt/__init__.py"
+              "${CMAKE_CURRENT_BINARY_DIR}/python/bpurt/__init__.py"
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:_bpurt> "${CMAKE_CURRENT_BINARY_DIR}/python/bpurt/")
+    set(BPURT_SITE_DIR "${CMAKE_INSTALL_LIBDIR}/python${Python_VERSION_MAJOR}.${Python_VERSION_MINOR}/site-packages")
+    install(TARGETS _bpurt LIBRARY DESTINATION "${BPURT_SITE_DIR}/bpurt")
+    install(FILES python/bpurt/__init__.py DESTINATION "${BPURT_SITE_DIR}/bpurt")
+  else()
+    message(STATUS "bpurt: Python package skipped (no Python with nanobind)")
+  endif()
+endif()
+
 # ── install: headers, library, CMake package (find_package(bpurt)), pkg-config ──
 set(BPURT_CMAKE_DIR ${CMAKE_INSTALL_LIBDIR}/cmake/bpurt)
 install(DIRECTORY include/bpurt DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})

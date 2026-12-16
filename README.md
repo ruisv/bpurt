@@ -54,6 +54,28 @@ const float* out = static_cast<const float*>(g.outputData(0));
 
 输入输出放在 `bpurt::Buffer` 里。`Buffer::create()` 通过 libbpu 分配。`Buffer::wrap()` 可以不拷贝地使用厂商 hb_mem 分配器的内存，比如 UCP、解码器或相机的帧。同一个 Buffer 可以绑到一张图的输出和另一张图的输入，LLM 的 decode 和 prefill 就是这样交换缓存的。
 
+### Python
+
+```python
+import bpurt, numpy as np
+
+m = bpurt.Model.open("yolo.hbm")
+g = bpurt.Graph(m)                 # 文件里的第一张图，或 Graph(m, "名字")
+outs = g(image)                    # 拷入输入、运行、拷出输出
+
+np.copyto(g.input(0), image)       # 也可以直接写输入视图（零拷贝）
+g.run()                            # 默认先 clean 输入，跑完 invalidate 输出
+boxes = g.output(0)                # 直接读输出视图
+```
+
+- `g.input(i)` / `g.output(i)` 是直接指向 BPU 内存的 numpy 视图，按张量自己的行距排布。
+- `bpurt.Stream`、`bpurt.Event`、`bpurt.bpu_memory()`、`bpurt.trace_start()` 与 C++ 的对应。
+- 等待 BPU 的调用会释放 GIL。
+
+构建时有带 nanobind 的 Python 就会一起编出来：
+- 在构建树里用 `PYTHONPATH=build/python`；
+- 装好以后在 `<prefix>/lib/pythonX.Y/site-packages/bpurt`。
+
 ### 流和事件
 
 ```cpp
@@ -106,6 +128,7 @@ bputop --json     # 机器可读
 | `bpurt_stream_test` | 流和事件的结果与同步运行一致；顺序、跨流等待、失败传递 |
 | `bpurt_kernels_vs_stock` | CPU 核与厂商的核直接对比（需要厂商 kernel 头文件） |
 | `bpurt_desc_dump` | 不运行，只输出生成的任务描述符 |
+| `tests/test_python.py` | Python 包。设了 `BPURT_REF_PYTHON`（带厂商 `hbm_runtime` 的 Python）时，逐元素与 libdnn 对比 |
 
 ## 许可
 

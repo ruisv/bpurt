@@ -54,6 +54,28 @@ const float* out = static_cast<const float*>(g.outputData(0));
 
 Inputs and outputs live in `bpurt::Buffer`s. `Buffer::create()` allocates through libbpu. `Buffer::wrap()` uses memory from the vendor's hb_mem allocators without copying it: UCP, a decoder's or the camera's frames. One Buffer can be bound to an output of one graph and an input of another, which is how an LLM's decode and prefill pass their caches back and forth.
 
+### Python
+
+```python
+import bpurt, numpy as np
+
+m = bpurt.Model.open("yolo.hbm")
+g = bpurt.Graph(m)                 # the file's first graph, or Graph(m, "name")
+outs = g(image)                    # copy inputs in, run, copy outputs out
+
+np.copyto(g.input(0), image)       # or write the input view directly (no copy)
+g.run()                            # cleans inputs first, invalidates outputs after
+boxes = g.output(0)                # and read the output view
+```
+
+- `g.input(i)` / `g.output(i)` are numpy views straight onto BPU memory, laid out with the tensor's own strides.
+- `bpurt.Stream`, `bpurt.Event`, `bpurt.bpu_memory()` and `bpurt.trace_start()` match their C++ counterparts.
+- Calls that wait for the BPU release the GIL.
+
+The package is built whenever a Python with nanobind is found:
+- use it from the build tree with `PYTHONPATH=build/python`;
+- once installed it is in `<prefix>/lib/pythonX.Y/site-packages/bpurt`.
+
 ### Streams and events
 
 ```cpp
@@ -106,6 +128,7 @@ bputop --json     # machine-readable
 | `bpurt_stream_test` | streams and events give what plain runs give; ordering, cross-stream waits, failure propagation |
 | `bpurt_kernels_vs_stock` | the CPU kernels against the vendor's, called directly (needs the vendor's kernel headers) |
 | `bpurt_desc_dump` | writes the task descriptors built for a graph, without running it |
+| `tests/test_python.py` | the Python package; with `BPURT_REF_PYTHON` (a Python that has the vendor's `hbm_runtime`), every output element against libdnn |
 
 ## License
 
