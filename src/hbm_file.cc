@@ -377,11 +377,13 @@ HbmFile::HbmFile(const std::string& p) : path(p) {
   Fb fb(path, outer.bytes(*info), info->size, outer.bytes(*strs), strs->size, outer.bytes(*bins),
         bins->size, &unknownFields);
   const uint64_t r = fb.root();
-  // Slot 11 (a 32-bit value, 2 in every file with two graphs, absent otherwise) is set by
-  // releases from 4.14 on next to Graph slot 9; nothing a graph needs to run depends on it,
-  // which the byte-for-byte comparison with the vendor runtime on those files confirms.
+  // Slot 11 (a 32-bit value) picks the file's own description from the root's Description
+  // table: what the vendor runtime's hbDNNGetHBMDesc returns, byte for byte, and "" without
+  // it. Only language models from the vendor's LLM toolchain carry one (2 in every one seen,
+  // the third entry, the model's configuration as JSON).
   fb.check(r, bits({0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}), "Hbm");
   marchCode = fb.getU32(r, 0, 0);
+  if (fb.has(r, 11)) rootSlot11 = (int64_t)fb.getU32(r, 11, 0);
   marchName = marchOf(marchCode);
 
   // Quantisation entries, which tensor types refer to by index: a union whose kind 1 (the
@@ -413,16 +415,17 @@ HbmFile::HbmFile(const std::string& p) : path(p) {
     fb.check(t, bits({0, 1, 2, 3, 4, 5, 6}), "Version");
     if (toolkit.empty()) toolkit = fb.sref(t, 6);
   }
-  std::vector<std::string> descriptions;
   for (uint64_t t : fb.vecTables(r, 2)) {
     fb.check(t, bits({0, 1}), "Description");
     const uint64_t v = fb.table(t, 1);
     std::string s;
-    if (v && fb.getU8(t, 0, 0) == 1) {
+    const uint8_t kind = fb.getU8(t, 0, 0);
+    if (v && kind == 1) {
       fb.check(v, bits({0}), "Description.string");
       s = fb.sref(v, 0);
     }
     descriptions.push_back(std::move(s));
+    descriptionKinds.push_back(kind);
   }
 
   std::vector<std::pair<size_t, uint32_t>> storageOf;   // (tensor type, its storage type)

@@ -41,6 +41,7 @@
 //                           and libdnn again afterwards to show it still works
 //   --separate              libdnn in a child process instead (for models too large to hold twice)
 //   --plugin PATH           HB_NN_CUSTOM_LIB_PATH for libdnn (CPU kernels for its CPU nodes)
+//   --desc                  the file's own description against libdnn's hbDNNGetHBMDesc
 //   --threads N             CPU threads for our engine (0: default)
 //   --core N                the BPU core graphs compiled for one core run on (boards with several)
 //   --seed S                input seed (default 1)
@@ -1283,6 +1284,7 @@ Args parse(int argc, char** argv) {
     else if (s == "--soak") { a.mode = "soak"; a.count = std::stoi(next()); }
     else if (s == "--prio") { a.mode = "prio"; a.shortModel = next(); a.shortGraph = next(); }
     else if (s == "--info") a.mode = "info";
+    else if (s == "--desc") a.mode = "desc";
     else if (s == "--leak") a.mode = "leak";
     else if (s == "--fail") a.mode = "fail";
     else if (s == "--fits") { a.mode = "fits"; a.count = std::stoi(next()); }
@@ -1349,6 +1351,24 @@ int main(int argc, char** argv) {
   if (!a.plugin.empty()) setenv("HB_NN_CUSTOM_LIB_PATH", a.plugin.c_str(), 1);
   try {
     if (a.mode == "info") return infoMode(a);
+    if (a.mode == "desc") {
+      // The file's own description against hbDNNGetHBMDesc (libdnn loads the file for it).
+      const std::string ours = bpurt::Model::fileDescription(a.model);
+      const char* files[] = {a.model.c_str()};
+      hbDNNPackedHandle_t h = nullptr;
+      if (hbDNNInitializeFromFiles(&h, files, 1) != 0) die("libdnn cannot load " + a.model);
+      const char* d = nullptr;
+      uint32_t n = 0;
+      int32_t type = 0;
+      const int32_t rc = hbDNNGetHBMDesc(&d, &n, &type, h, 0);
+      std::string theirs = rc == 0 && d ? std::string(d, n) : std::string();
+      while (!theirs.empty() && theirs.back() == '\0') theirs.pop_back();
+      hbDNNRelease(h);
+      const bool same = rc == 0 && ours == theirs;
+      std::printf("[desc] %s: ours %zu bytes, libdnn %zu bytes (rc %d): %s\n", a.model.c_str(), ours.size(), theirs.size(), rc,
+                  same ? "identical" : "DIFFERS");
+      return same ? 0 : 1;
+    }
     if (a.mode == "prio") return prioMode(a);
     if (a.mode == "fail") return failMode(a);
     if (a.mode == "bad-strides") return badStridesMode(a);

@@ -185,6 +185,11 @@ class Model {
   /// Describe every graph of a file without loading it into BPU memory, including whether it
   /// runs on this board (GraphInfo::unsupported says why not).
   static std::vector<GraphInfo> describe(const std::string& path);
+  /// The file's own description, the one the vendor runtime's hbDNNGetHBMDesc returns: the
+  /// configuration the vendor's LLM toolchain embeds in a language model (JSON, megabytes),
+  /// "" for a file that carries none (every hb_compile model). Read without loading the file.
+  static std::string fileDescription(const std::string& path);
+  std::string description() const;   ///< the same, for this model
   ~Model();
   Model(const Model&) = delete;
   Model& operator=(const Model&) = delete;

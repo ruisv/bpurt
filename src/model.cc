@@ -693,6 +693,16 @@ std::vector<GraphInfo> Model::describe(const std::string& path) {
 
 // ---------------------------------------------------------------- priority
 
+namespace {
+std::string fileDescriptionOf(const HbmFile& f) {
+  const int64_t i = f.rootSlot11;
+  return i >= 0 && i < (int64_t)f.descriptions.size() ? f.descriptions[i] : std::string();
+}
+}  // namespace
+
+std::string Model::fileDescription(const std::string& path) { return fileDescriptionOf(HbmFile(path)); }
+std::string Model::description() const { return fileDescriptionOf(*impl_->file); }
+
 const char* version() { return BPURT_VERSION; }
 
 uint32_t priorityFromUcp(int ucp) {

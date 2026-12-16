@@ -155,6 +155,9 @@ class HbmFile {
   std::string toolkit;               // version string of the first Version entry
 
   std::vector<GraphMeta> graphs;
+  std::vector<std::string> descriptions;   // the root's Description table, in order (non-string kinds: "")
+  std::vector<uint8_t> descriptionKinds;   // their kind field (1: a string)
+  int64_t rootSlot11 = -1;                 // the root's slot 11: which description is the file's own
   std::vector<Memspace> memspaces;
   std::vector<Quant> quants;
   std::vector<Type> types;

@@ -295,6 +295,9 @@ NB_MODULE(_bpurt, m) {
           },
           "path"_a, "one_block_max"_a = 1ull << 30, "load a .hbm (once per process: the same path gives the same Model)")
       .def_static("describe", &Model::describe, "path"_a, "describe every graph of a file without loading it")
+      .def_static("file_description", &Model::fileDescription, "path"_a,
+                  "the file's own description (hbDNNGetHBMDesc's; JSON for LLM toolchain models), read without loading")
+      .def_prop_ro("description", &Model::description)
       .def_prop_ro("path", &Model::path)
       .def_prop_ro("march", &Model::march)
       .def_prop_ro("toolkit", &Model::toolkit)
