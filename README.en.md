@@ -10,6 +10,7 @@ bpurt runs compiled BPU models (`.hbm`) on D-Robotics RDK S100 / S100P / S600 bo
 - **Coexists with libdnn**: both keep working in the same process.
 - **Streams and events**: queue BPU and CPU work asynchronously, in the manner of CUDA streams.
 - **bputop**: a BPU monitor in the manner of nvtop, reading only /proc and sysfs.
+- **bpurt-run**: describe a model and time it, in the manner of the vendor's hrt_model_exec.
 - **Timeline**: `BPURT_TRACE=file.json` records graph runs, BPU nodes and CPU nodes for Perfetto.
 
 ## What it runs
@@ -95,6 +96,19 @@ s.synchronize();                // waits; throws if anything failed
 - Failures are sticky: later work is skipped, events recorded are marked failed, and `synchronize()` throws once, after which the stream is usable again.
 - The rules are in `include/bpurt/stream.h`.
 
+### Several cores (S600)
+
+Graphs compiled for several cores take cores 0..n-1 by themselves. A graph compiled for one core runs on the core `GraphOptions::core` names (`Graph(m, core=2)` in Python).
+
+To use all four cores, make one Graph per core, each with its own Scratch and stream, as with several GPUs under CUDA. Measured on an S600, 32 frames:
+
+| Model | 1 core | 2 cores | 4 cores |
+|---|---|---|---|
+| yolov5x 672 | 263.8 ms | 133.1 ms | 68.8 ms |
+| yolo11n 640 | 25.5 ms | 13.6 ms | 8.1 ms |
+
+On cores 1–3, the task descriptors are byte-identical to the ones the vendor runtime builds for the same core.
+
 ### Timeline (profiler)
 
 ```bash
@@ -108,6 +122,14 @@ Open it in Perfetto (ui.perfetto.dev) or chrome://tracing to see:
 - stream host functions and waits.
 
 In code, `bpurt::traceStart(path)` / `traceStop()` record just a part.
+
+### Command line: bpurt-run
+
+```bash
+bpurt-run info model.hbm               # each graph's inputs, outputs, CPU operators, whether it runs here (no load)
+bpurt-run perf model.hbm --iters 200   # random inputs: latency (min/median) and throughput
+bpurt-run perf model.hbm --cores 4     # S600: one copy of the graph and one stream per core
+```
 
 ### Memory and load
 

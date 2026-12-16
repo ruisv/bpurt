@@ -199,6 +199,9 @@ DescriptorSpec detail::nodeDescriptorSpec(const HbmFile& f, const Plan& plan, si
                                           std::vector<StrideRegUse>* strideRegs) {
   const Node& n = f.nodes[plan.bpuNodes[k]];
   const MemEntry ro = image.at(f.rodataFileOffset, f.rodataSize, core);
+  // A node compiled for one core has functions for core 0 only; it runs on any core with
+  // that core's addresses and index, as the vendor runtime places it (captured on the S600).
+  const uint32_t fnCore = plan.bpuCores[k] == 1 ? 0 : core;
   DescriptorSpec s;
   s.name = n.name;
   s.estTimeNs = n.latencyNs;
@@ -206,7 +209,7 @@ DescriptorSpec detail::nodeDescriptorSpec(const HbmFile& f, const Plan& plan, si
   s.features = featuresFor(f.marchName);
   s.coreIndex = core;
   for (const BpuTask& t : n.tasks) {
-    if (t.core != core) continue;   // another core's functions
+    if (t.core != fnCore) continue;   // another core's functions
     FuncCallSpec fc;
     fc.attr = t.attrPresent;
     fc.instrMem = (uint32_t)s.mems.size();
@@ -259,7 +262,8 @@ void Graph::Impl::build() {
   uint64_t slabBytes = 0;
   for (size_t k = 0; k < plan->bpuNodes.size(); ++k) {
     nodeDesc.push_back((uint32_t)descs.size());
-    for (uint32_t c = 0; c < plan->bpuCores[k]; ++c) {
+    for (uint32_t i = 0; i < plan->bpuCores[k]; ++i) {
+      const uint32_t c = plan->bpuCores[k] == 1 ? opt.core : i;   // one-core nodes: where they were asked to run
       std::vector<std::pair<int32_t, uint32_t>> uses;
       std::vector<StrideRegUse> sr;
       DescriptorSpec s = nodeDescriptorSpec(f, *plan, k, c, m->image, m->coreBase, &uses, &sr);
@@ -407,6 +411,8 @@ void Graph::Impl::configure() {
     for (size_t k = 0; k < plan->bpuNodes.size(); ++k)
       if (plan->bpuCores[k] > 1)
         for (uint32_t c = 0; c < plan->bpuCores[k]; ++c) taskBindCore(descs[nodeDesc[k] + c].task, c);
+      else if (opt.core != 0)   // a one-core node placed on another core, bound to it as the vendor runtime does
+        taskBindCore(descs[nodeDesc[k]].task, opt.core);
   } catch (...) {
     for (auto& d : descs) {
       taskFree(d.task);
@@ -460,6 +466,10 @@ Graph::Graph(std::shared_ptr<Model> model, const std::string& name, GraphOptions
     throw Error("graph " + name + " of " + model->path() + " cannot run here: " + why);
   }
   d.opt = options;
+  const uint32_t cores = std::min(coreCount(), kMaxCores);
+  if (options.core >= cores)
+    throw Error("graph " + name + ": GraphOptions::core " + std::to_string(options.core) + ", but this board has " +
+                std::to_string(cores) + " BPU core" + (cores == 1 ? "" : "s"));
   d.scratch = options.scratch ? options.scratch : d.m->scratch;
   Access::of(*d.scratch).reserve(d.plan->scratchBytes);
   const int threads = threadsFor(options.cpu_threads);
@@ -595,7 +605,7 @@ void Graph::Impl::submitStep(size_t i) {
   uint32_t submitted = 0;
   int rc = 0;
   if (n == 1) {
-    rc = taskSubmit(descs[first].task, 0);
+    rc = taskSubmit(descs[first].task, descs[first].core);
   } else {
     multiCoreTurn().lock();
     turnHeld = true;

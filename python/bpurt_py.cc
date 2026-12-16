@@ -306,17 +306,19 @@ NB_MODULE(_bpurt, m) {
       .def(
           "__init__",
           [](Graph* self, std::shared_ptr<Model> model, std::optional<std::string> name, std::shared_ptr<bpurt::Scratch> scratch,
-             int cpu_threads, uint32_t priority, int timeout_ms) {
+             int cpu_threads, uint32_t priority, int timeout_ms, uint32_t core) {
             bpurt::GraphOptions o;
             o.scratch = std::move(scratch);
             o.cpu_threads = cpu_threads;
             o.priority = priority;
             o.timeout_ms = timeout_ms;
+            o.core = core;
             const std::string n = name ? *name : model->graphNames().at(0);
             new (self) Graph(std::move(model), n, o);
           },
           "model"_a, "name"_a = nb::none(), "scratch"_a.none() = nb::none(), "cpu_threads"_a = 0, "priority"_a = 0,
-          "timeout_ms"_a = 60000)
+          "timeout_ms"_a = 60000, "core"_a = 0,
+          "core: the BPU core a graph compiled for one core runs on (boards with several, e.g. 0..3 on the S600)")
       .def_prop_ro("info", &Graph::info, nb::rv_policy::reference_internal)
       .def_prop_ro("inputs", [](const Graph& g) { return g.info().inputs; })
       .def_prop_ro("outputs", [](const Graph& g) { return g.info().outputs; })

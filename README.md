@@ -10,6 +10,7 @@ bpurt 在 D-Robotics RDK S100 / S100P / S600 上运行编译好的 BPU 模型（
 - **与 libdnn 共存**：同一进程里两者都能正常工作。
 - **流和事件**：类似 CUDA stream，可以把 BPU 和 CPU 的工作异步排队。
 - **bputop**：BPU 监视器，类似 nvtop，只读 /proc 和 sysfs。
+- **bpurt-run**：查看模型、测延迟和吞吐，类似厂商的 hrt_model_exec。
 - **时间线**：`BPURT_TRACE=file.json` 记录图运行、BPU 节点和 CPU 节点，可在 Perfetto 里查看。
 
 ## 支持范围
@@ -95,6 +96,19 @@ s.synchronize();                // 等待；有失败就抛出
 - 失败会粘住：之后的工作跳过，记录的事件标为失败，`synchronize()` 抛出一次后流恢复可用。
 - 规则见 `include/bpurt/stream.h`。
 
+### 多核（S600）
+
+编给多个核的图自动占用 0..n-1 号核。编给单核的图，用 `GraphOptions::core` 指定在哪个核上跑（Python 里是 `Graph(m, core=2)`）。
+
+要用满 4 个核，就每个核建一个 Graph，各配一个 Scratch 和一个流，和 CUDA 多卡的用法一样。S600 上 32 帧的实测：
+
+| 模型 | 1 核 | 2 核 | 4 核 |
+|---|---|---|---|
+| yolov5x 672 | 263.8 ms | 133.1 ms | 68.8 ms |
+| yolo11n 640 | 25.5 ms | 13.6 ms | 8.1 ms |
+
+放到 1–3 号核时，任务描述符与厂商运行时为同一个核生成的逐字节相同。
+
 ### 时间线（profiler）
 
 ```bash
@@ -108,6 +122,14 @@ BPURT_TRACE=trace.json ./my_app     # 进程退出时写出
 - 流的 host 函数和等待。
 
 代码里也可以用 `bpurt::traceStart(path)` / `traceStop()` 只录一段。
+
+### 命令行：bpurt-run
+
+```bash
+bpurt-run info model.hbm               # 每张图的输入输出、CPU 算子、能否在本板运行（不加载）
+bpurt-run perf model.hbm --iters 200   # 随机输入：延迟（min/中位数）与吞吐
+bpurt-run perf model.hbm --cores 4     # S600：每核一份图、一个流
+```
 
 ### 内存与负载
 

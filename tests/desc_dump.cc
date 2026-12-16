@@ -164,9 +164,10 @@ ImageMap fileAt(const HbmFile& f, uint64_t va, uint64_t dev, uint64_t host) {
 // is the first function call's instructions.
 ImageMap fileOf(const HbmFile& f, const Plan& p, size_t k, uint32_t c, const Captured& cap) {
   const Node& n = f.nodes[p.bpuNodes[k]];
+  const uint32_t fn = p.bpuCores[k] == 1 ? 0 : c;   // a one-core node's functions are core 0's, wherever it runs
   const BpuTask* t = nullptr;
   for (const auto& x : n.tasks)
-    if (x.core == c && !t) t = &x;
+    if (x.core == fn && !t) t = &x;
   if (cap.mems.empty() || !t) throw Error("capture or node without memory entries for core " + std::to_string(c));
   const uint64_t at = t->instrFileOffset;
   return fileAt(f, cap.mems[0].va - at, cap.mems[0].dev - at, cap.mems[0].host - at);

@@ -14,6 +14,7 @@
 #   BPURT_BUILD     build directory holding bpurt_compare   (default: build)
 #   BPURT_PLUGIN    a CPU-kernel plugin for libdnn (e.g. BLLM's libbllm_cpu_ops.so), needed to match graphs with
 #                     MatMul nodes exactly: its MatMul is the same kernel as ours
+#   BPURT_CORE      the BPU core graphs compiled for one core run on (boards with several; default 0)
 #   BPURT_LOCK      lock file timing and probes take     (default: /tmp/bpu-timing.lock)
 #   BPURT_TMP       where reference outputs go           (default: $TMPDIR or /tmp)
 #   BPURT_SEPARATE  1: libdnn in a child process, 0: both runtimes in one process
@@ -43,6 +44,7 @@ RT="$BUILD/bpurt_compare"
 
 base=(--tmp "$TMP")
 [ -n "${BPURT_PLUGIN:-}" ] && base+=(--plugin "$BPURT_PLUGIN")
+[ -n "${BPURT_CORE:-}" ] && base+=(--core "$BPURT_CORE")
 
 # The vendor runtime logs its version banner on every start; keep it out of the report.
 quiet() { grep -v -e 'log level' -e 'UCP version' -e 'BPU_MONITOR' -e 'HBRT)' || true; }

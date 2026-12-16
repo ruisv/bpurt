@@ -140,6 +140,8 @@ int main(int argc, char** argv) {
     bpurt::GraphOptions o1, o2;
     o1.scratch = bpurt::Scratch::create();
     o2.scratch = bpurt::Scratch::create();
+    const bool oneCore = model->info(graph).cores == 1;
+    if (dev.cores > 1 && oneCore) o2.core = 1;   // the second stream's graph on another core
     bpurt::Graph g1(model, graph, o1), g2(model, graph, o2), gref(model, graph);
     std::mt19937 rng(1234);
 
@@ -211,6 +213,41 @@ int main(int argc, char** argv) {
       a.synchronize();
       const double one = bpurt::Event::elapsedMs(u0, u1);
       std::printf("        %d frames: one stream %.2f ms, two streams %.2f ms\n", frames, one, two);
+    }
+
+    // 2b. Every core of the board, one graph and one stream per core.
+    if (dev.cores > 1 && oneCore) {
+      std::vector<std::unique_ptr<bpurt::Graph>> gs;
+      std::vector<std::unique_ptr<bpurt::Stream>> ss;
+      for (uint32_t c = 0; c < dev.cores; ++c) {
+        bpurt::GraphOptions o;
+        o.scratch = bpurt::Scratch::create();
+        o.core = c;
+        gs.push_back(std::make_unique<bpurt::Graph>(model, graph, o));
+        ss.push_back(std::make_unique<bpurt::Stream>(bpurt::StreamOptions{-1, "core" + std::to_string(c)}));
+      }
+      std::vector<Frame> outs;
+      for (int k = 0; k < frames; ++k) {
+        Frame f = fs[k];
+        f.out.clear();
+        for (size_t i = 0; i < gs[0]->numOutputs(); ++i) f.out.push_back(bpurt::Buffer::create(gs[0]->output(i).buffer_size));
+        outs.push_back(f);
+      }
+      bpurt::Event t0, t1;
+      ss[0]->record(t0);
+      for (uint32_t c = 1; c < dev.cores; ++c) ss[c]->wait(t0);
+      for (int k = 0; k < frames; ++k) ss[k % dev.cores]->launch(*gs[k % dev.cores], argsFor(outs[k]));
+      std::vector<bpurt::Event> done(dev.cores);
+      for (uint32_t c = 1; c < dev.cores; ++c) {
+        ss[c]->record(done[c]);
+        ss[0]->wait(done[c]);
+      }
+      ss[0]->record(t1);
+      for (auto& s : ss) s->synchronize();
+      bool ok = true;
+      for (int k = 0; k < frames; ++k) ok = ok && same(*gs[k % dev.cores], outs[k], refs[k]);
+      check(ok, std::to_string(dev.cores) + " cores, one graph and stream each: outputs equal run()'s");
+      std::printf("        %d frames on %u cores: %.2f ms\n", frames, dev.cores, bpurt::Event::elapsedMs(t0, t1));
     }
 
     // 3. A failure is sticky, travels through events, and is reported once.

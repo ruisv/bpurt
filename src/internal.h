@@ -174,8 +174,8 @@ void setImageCheck(bool on);
 std::vector<std::pair<uint64_t, uint64_t>> imageLayout(const HbmFile& f, const LoadOptions& options);
 uint64_t imageBlockBytes(uint64_t len);
 
-// The descriptor of BPU node `k` of a plan, for the core `core` (the functions compiled for
-// that core). Memory entries of the graph's own spaces are left at address 0 and listed in
+// The descriptor of BPU node `k` of a plan, for the core `core`: the functions compiled for
+// that core, or for a node compiled for one core, its functions placed on `core`. Memory entries of the graph's own spaces are left at address 0 and listed in
 // `uses` as (slot, entry) for the caller to fill in. Image planes are described at their
 // tightest strides; their stride registers are listed in `strideRegs`.
 DescriptorSpec nodeDescriptorSpec(const HbmFile& f, const Plan& plan, size_t k, uint32_t core, const ImageMap& image,

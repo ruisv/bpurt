@@ -42,6 +42,7 @@
 //   --separate              libdnn in a child process instead (for models too large to hold twice)
 //   --plugin PATH           HB_NN_CUSTOM_LIB_PATH for libdnn (CPU kernels for its CPU nodes)
 //   --threads N             CPU threads for our engine (0: default)
+//   --core N                the BPU core graphs compiled for one core run on (boards with several)
 //   --seed S                input seed (default 1)
 //   --tmp DIR               where reference outputs are written (default $TMPDIR or /tmp)
 //   --hold                  libdnn: release a task only after the next one is submitted
@@ -258,6 +259,7 @@ bpurt::LoadOptions gLoad;   // --one-block-max
 // allocator, imported with Buffer::wrap (zero copy), kept coherent with hbUCPMemFlush.
 // --async: each run is submit() here and wait() on another thread.
 bool gWrap = false, gWrapPlain = false, gAsync = false;
+uint32_t gCore = 0;   // --core: where graphs compiled for one core run
 
 std::shared_ptr<bpurt::Buffer> wrapUcp(uint64_t size) {
   auto* m = new hbUCPSysMem{};
@@ -300,6 +302,7 @@ class OwnEngine : public Engine {
     for (const auto& n : graphs) {
       bpurt::GraphOptions o;
       o.cpu_threads = threads;
+      o.core = gCore;
       const auto t1 = Clock::now();
       g_.push_back(std::make_unique<bpurt::Graph>(model_, n, o));
       const auto& i = g_.back()->info();
@@ -1287,6 +1290,7 @@ Args parse(int argc, char** argv) {
     else if (s == "--top") a.top = std::stoi(next());
     else if (s == "--engine") a.engine = next();
     else if (s == "--separate") a.separate = true;
+    else if (s == "--core") gCore = (uint32_t)std::atoi(next().c_str());
     else if (s == "--wrap") gWrap = true;
     else if (s == "--wrap-plain") gWrap = gWrapPlain = true;
     else if (s == "--async") gAsync = true;

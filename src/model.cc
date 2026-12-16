@@ -642,6 +642,23 @@ std::vector<uint64_t> detail::coreBaseValues(const std::string& march) {
 
 void detail::setImageCheck(bool on) { imageCheck = on; }
 
+namespace {
+// What a file needs from the board it runs on, added to `info.unsupported` where this board
+// falls short. `peers`: how many cores a multi-core graph can be given peer addresses for.
+void refuseForBoard(const HbmFile& f, size_t peers, GraphInfo* info) {
+  const uint32_t cores = coreCount();
+  auto refuse = [&](const std::string& why) { info->unsupported.push_back(why); };
+  if (f.marchName == "nash-p" && cores < 2)
+    refuse("built for nash-p (S600); this board has " + std::to_string(cores) + " BPU core");
+  if (f.marchName != "nash-p" && cores > 1)
+    refuse("built for " + f.marchName + "; this board has " + std::to_string(cores) + " BPU cores (nash-p)");
+  if (info->cores > cores)
+    refuse("compiled for " + std::to_string(info->cores) + " BPU cores; this board has " + std::to_string(cores));
+  else if (info->cores > 1 && peers < info->cores)
+    refuse("compiled for " + std::to_string(info->cores) + " BPU cores; libbpu gives no hardware index for some of them");
+}
+}  // namespace
+
 uint32_t Model::Impl::graphIndex(const std::string& name) const {
   for (uint32_t i = 0; i < file->graphs.size(); ++i)
     if (file->graphs[i].name == name) return i;
@@ -653,17 +670,7 @@ std::shared_ptr<const Plan> Model::Impl::plan(uint32_t graph) {
   auto it = plans.find(graph);
   if (it != plans.end()) return it->second;
   Plan x = analyze(*file, graph);
-  // What the file needs from the board this model is loaded on.
-  const uint32_t cores = coreCount();
-  auto refuse = [&](const std::string& why) { x.info.unsupported.push_back(why); };
-  if (file->marchName == "nash-p" && cores < 2)
-    refuse("built for nash-p (S600); this board has " + std::to_string(cores) + " BPU core");
-  if (file->marchName != "nash-p" && cores > 1)
-    refuse("built for " + file->marchName + "; this board has " + std::to_string(cores) + " BPU cores (nash-p)");
-  if (x.info.cores > cores)
-    refuse("compiled for " + std::to_string(x.info.cores) + " BPU cores; this board has " + std::to_string(cores));
-  else if (x.info.cores > 1 && coreBase.size() < x.info.cores)
-    refuse("compiled for " + std::to_string(x.info.cores) + " BPU cores; libbpu gives no hardware index for some of them");
+  refuseForBoard(*file, coreBase.size(), &x.info);
   auto p = std::make_shared<const Plan>(std::move(x));
   plans[graph] = p;
   return p;
@@ -675,8 +682,12 @@ GraphInfo Model::info(const std::string& graph) const {
 
 std::vector<GraphInfo> Model::describe(const std::string& path) {
   HbmFile f(path);
+  const size_t peers = coreBaseValues(f.marchName).size();
   std::vector<GraphInfo> out;
-  for (uint32_t i = 0; i < f.graphs.size(); ++i) out.push_back(analyze(f, i).info);
+  for (uint32_t i = 0; i < f.graphs.size(); ++i) {
+    out.push_back(analyze(f, i).info);
+    refuseForBoard(f, peers, &out.back());
+  }
   return out;
 }
 

@@ -62,6 +62,12 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
   target_compile_options(bpurt PRIVATE -O3 -march=armv8.2-a)
 endif()
 
+# ── bpurt-run: describe a model, or time it (tools/bpurt_run.cc) ──
+add_executable(bpurt_run tools/bpurt_run.cc)
+set_target_properties(bpurt_run PROPERTIES OUTPUT_NAME bpurt-run)
+target_link_libraries(bpurt_run PRIVATE bpurt)
+install(TARGETS bpurt_run RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+
 # ── tests that need the board (tests/) ──
 option(BPURT_BUILD_TESTS "Build the board tests" ON)
 if(BPURT_BUILD_TESTS)

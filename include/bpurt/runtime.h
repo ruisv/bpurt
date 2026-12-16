@@ -176,7 +176,8 @@ struct LoadOptions {
 class Model {
  public:
   static std::shared_ptr<Model> open(const std::string& path, const LoadOptions& options = {});
-  /// Describe every graph of a file without loading it into BPU memory.
+  /// Describe every graph of a file without loading it into BPU memory, including whether it
+  /// runs on this board (GraphInfo::unsupported says why not).
   static std::vector<GraphInfo> describe(const std::string& path);
   ~Model();
   Model(const Model&) = delete;
@@ -206,6 +207,11 @@ struct GraphOptions {
   int cpu_threads = 0;    ///< threads for CPU nodes, the caller included. 0: BPURT_CPU_THREADS
                           ///< if set, else by core count (1 below 3, 2 below 12, else 4)
   uint32_t priority = 0;  ///< libbpu task priority, see setPriority()
+  /// The BPU core a graph compiled for one core runs on, on a board with several (the S600:
+  /// 0..3); 0 elsewhere. To use several cores at once, make one Graph per core, each with its
+  /// own Scratch, and run them from separate threads or streams. Graphs compiled for several
+  /// cores always run on cores 0..n-1.
+  uint32_t core = 0;
   int timeout_ms = 60000; ///< per BPU segment
 };
 
