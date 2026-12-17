@@ -20,6 +20,12 @@
 // --against FILE...  every FILE such a descriptor, matched to its node by name; nothing is
 //                  written. For checking many captured descriptors at once.
 //
+// A node that calls SPU code also has a variable table and an SPU table (src/descriptor.h):
+// they are written next to its descriptor (<graph>.<node>.spuvars.bin, .spu.bin). A captured
+// descriptor FILE named *.desc.bin may come with the tables the other runtime built for it,
+// *.vars.bin and *.spufb.bin; those are then compared too, with the process id, user id and
+// time stamp the captured SPU table carries.
+//
 // Every descriptor is also built the way a Graph does it — blank at the tightest strides,
 // then addresses, plane sizes and stride registers rewritten in place — and must come out
 // the same as building it directly. Exit status: 0 when every comparison holds.
@@ -90,18 +96,43 @@ struct Captured {
   uint32_t pid = 0, core = 0;
   uint64_t uid = 0, timeNs = 0, objId = 0;
   std::string name;   // the node's
+  std::vector<uint8_t> spuVars, spuTable;   // the SPU tables, when given (see the top)
+  uint32_t spuPid = 0;
+  uint64_t spuUid = 0, spuTimeS = 0;
 };
+
+std::vector<uint8_t> readAll(const std::string& path, bool must = true) {
+  std::vector<uint8_t> b;
+  FILE* f = std::fopen(path.c_str(), "rb");
+  if (!f) {
+    if (must) throw Error("cannot read " + path);
+    return b;
+  }
+  std::fseek(f, 0, SEEK_END);
+  b.resize((size_t)std::ftell(f));
+  std::fseek(f, 0, SEEK_SET);
+  const size_t got = std::fread(b.data(), 1, b.size(), f);
+  std::fclose(f);
+  if (got != b.size()) throw Error("short read of " + path);
+  return b;
+}
 
 Captured readCapture(const std::string& path) {
   Captured c;
-  FILE* f = std::fopen(path.c_str(), "rb");
-  if (!f) throw Error("cannot read " + path);
-  std::fseek(f, 0, SEEK_END);
-  c.bytes.resize((size_t)std::ftell(f));
-  std::fseek(f, 0, SEEK_SET);
-  const size_t got = std::fread(c.bytes.data(), 1, c.bytes.size(), f);
-  std::fclose(f);
-  if (got != c.bytes.size()) throw Error("short read of " + path);
+  c.bytes = readAll(path);
+  const std::string tag = ".desc.bin";
+  if (path.size() > tag.size() && path.compare(path.size() - tag.size(), tag.size(), tag) == 0) {
+    const std::string stem = path.substr(0, path.size() - tag.size());
+    c.spuVars = readAll(stem + ".vars.bin", false);
+    c.spuTable = readAll(stem + ".spufb.bin", false);
+    if (!c.spuTable.empty()) {
+      const Table r{&c.spuTable, rd<uint32_t>(c.spuTable, 0)};
+      const Table dbg = r.sub(0);
+      c.spuPid = dbg.u32(0);
+      c.spuUid = dbg.u64(2);
+      c.spuTimeS = dbg.u64(3);
+    }
+  }
   // header, then the basic part (memory list) and the detail part, each a FlatBuffer
   std::vector<uint8_t> h(c.bytes.begin() + 8, c.bytes.begin() + 8 + (ptrdiff_t)rd<uint64_t>(c.bytes, 0));
   const Table hr{&h, rd<uint32_t>(h, 0)};
@@ -173,11 +204,39 @@ ImageMap fileOf(const HbmFile& f, const Plan& p, size_t k, uint32_t c, const Cap
   return fileAt(f, cap.mems[0].va - at, cap.mems[0].dev - at, cap.mems[0].host - at);
 }
 
+// The 4 bytes between the crc and the total size at the end of a descriptor are padding: the
+// vendor runtime does not write them, and its descriptors carry whatever its memory held there
+// (zeros when fresh, else e.g. the end of an earlier descriptor). Not compared.
+std::vector<uint8_t> withOurPadding(const std::vector<uint8_t>& ours, std::vector<uint8_t> theirs) {
+  if (ours.size() == theirs.size() && ours.size() >= 24)
+    std::memcpy(theirs.data() + theirs.size() - 20, ours.data() + ours.size() - 20, 4);
+  return theirs;
+}
+
+bool sameBytes(const std::vector<uint8_t>& ours, const std::vector<uint8_t>& theirs, const std::string& what) {
+  size_t first = SIZE_MAX;
+  for (size_t i = 0; i < std::min(ours.size(), theirs.size()) && first == SIZE_MAX; ++i)
+    if (ours[i] != theirs[i]) first = i;
+  const bool same = ours == theirs;
+  if (same) std::printf("%s, %zu bytes: byte-identical\n", what.c_str(), ours.size());
+  else std::printf("%s: DIFFERS: %zu bytes vs %zu, first difference at %#zx\n", what.c_str(), ours.size(), theirs.size(),
+                   first == SIZE_MAX ? std::min(ours.size(), theirs.size()) : first);
+  return same;
+}
+
 // Build node k for the capture's core with the capture's run-time values; compare.
 bool sameAsCapture(const HbmFile& f, const Plan& p, size_t k, const Captured& cap, const std::string& what) {
   std::vector<std::pair<int32_t, uint32_t>> uses;
   std::vector<StrideRegUse> sr;
-  DescriptorSpec s = nodeDescriptorSpec(f, p, k, cap.core, fileOf(f, p, k, cap.core, cap), s600CoreBase(), &uses, &sr);
+  const bool spu = !f.nodes[p.bpuNodes[k]].spuCalls.empty();
+  // the copy of the SPU ELF: the third last entry of the captured descriptor
+  const MemEntry code = spu && cap.mems.size() >= 3 ? cap.mems[cap.mems.size() - 3] : MemEntry{};
+  SpuParts sp;
+  sp.spec.pid = cap.spuPid;
+  sp.spec.uid = cap.spuUid;
+  sp.spec.timeS = cap.spuTimeS;
+  DescriptorSpec s = nodeDescriptorSpec(f, p, k, cap.core, fileOf(f, p, k, cap.core, cap), s600CoreBase(), &uses, &sr,
+                                        spu ? &code : nullptr, &sp);
   s.pid = cap.pid;
   s.uid = cap.uid;
   s.timeNs = cap.timeNs;
@@ -186,14 +245,20 @@ bool sameAsCapture(const HbmFile& f, const Plan& p, size_t k, const Captured& ca
     if (u.second >= cap.mems.size()) throw Error(what + ": the capture has fewer memory entries");
     s.mems[u.second] = cap.mems[u.second];
   }
+  if (spu) {
+    if (s.mems.size() != cap.mems.size()) throw Error(what + ": the capture has another number of memory entries");
+    for (uint32_t e : {sp.varsMem, sp.tableMem}) {
+      s.mems[e].va = cap.mems[e].va;
+      s.mems[e].dev = cap.mems[e].dev;
+      s.mems[e].host = cap.mems[e].host;
+    }
+  }
   const Descriptor d = buildDescriptor(s);
-  size_t first = SIZE_MAX;
-  for (size_t i = 0; i < std::min(d.bytes.size(), cap.bytes.size()) && first == SIZE_MAX; ++i)
-    if (d.bytes[i] != cap.bytes[i]) first = i;
-  const bool same = d.bytes == cap.bytes;
-  if (same) std::printf("%s: node %zu core %u, %zu bytes: byte-identical\n", what.c_str(), k, cap.core, d.bytes.size());
-  else std::printf("%s: node %zu core %u: DIFFERS: %zu bytes vs %zu, first difference at %#zx\n", what.c_str(), k, cap.core,
-                   d.bytes.size(), cap.bytes.size(), first == SIZE_MAX ? std::min(d.bytes.size(), cap.bytes.size()) : first);
+  char head[64];
+  std::snprintf(head, sizeof head, ": node %zu core %u", k, cap.core);
+  bool same = sameBytes(d.bytes, withOurPadding(d.bytes, cap.bytes), what + head);
+  if (spu && !cap.spuVars.empty()) same = sameBytes(sp.vars, cap.spuVars, what + head + " SPU variables") && same;
+  if (spu && !cap.spuTable.empty()) same = sameBytes(sp.table, cap.spuTable, what + head + " SPU table") && same;
   return same;
 }
 
@@ -273,7 +338,17 @@ int main(int argc, char** argv) {
       const bool vsCapture = !like.empty() && k == likeNode && c == cap.core;
       std::vector<std::pair<int32_t, uint32_t>> uses;
       std::vector<StrideRegUse> sr;
-      DescriptorSpec s = nodeDescriptorSpec(f, p, k, c, vsCapture ? fileOf(f, p, k, c, cap) : made, s600CoreBase(), &uses, &sr);
+      // SPU nodes: the ELF copy right after the file, the two tables after the spaces
+      const bool spu = !f.nodes[p.bpuNodes[k]].spuCalls.empty();
+      const uint64_t codeVa = kFile + alignUp(f.fileSize, kPage);
+      const MemEntry code = vsCapture && spu && cap.mems.size() >= 3 ? cap.mems[cap.mems.size() - 3]
+                                                                      : MemEntry{codeVa, f.spuElfSize, codeVa + kDev, codeVa + kHost};
+      SpuParts sp;
+      sp.spec.pid = vsCapture ? cap.spuPid : 4242;
+      sp.spec.uid = vsCapture ? cap.spuUid : 1000;
+      sp.spec.timeS = vsCapture ? cap.spuTimeS : 123456;
+      DescriptorSpec s = nodeDescriptorSpec(f, p, k, c, vsCapture ? fileOf(f, p, k, c, cap) : made, s600CoreBase(), &uses, &sr,
+                                            spu ? &code : nullptr, &sp);
       s.pid = vsCapture ? cap.pid : 4242;
       s.uid = vsCapture ? cap.uid : 1000;
       s.timeNs = vsCapture ? cap.timeNs : 123456789;
@@ -296,6 +371,21 @@ int main(int argc, char** argv) {
           if (p.images[i].slot == u.first) m.size = planeBytes[i];
       }
       for (const auto& u : sr) s.funccalls[u.funccall].gprs[u.gpr].value = strideRegister(strides[u.image][u.dim]);
+      if (spu) {   // the two SPU tables, placed like the spaces
+        for (uint32_t e : {sp.varsMem, sp.tableMem}) {
+          MemEntry& m = s.mems[e];
+          if (vsCapture) {
+            if (e >= cap.mems.size()) throw Error("the capture has fewer memory entries");
+            m.va = cap.mems[e].va;
+            m.dev = cap.mems[e].dev;
+            m.host = cap.mems[e].host;
+          } else {
+            m.va = kSpace + (f.memspaces.size() + (e == sp.tableMem)) * kSpaceStep;
+            m.dev = m.va + kDev;
+            m.host = m.va + kHost;
+          }
+        }
+      }
       const Descriptor d = buildDescriptor(s);
       // ...and rewritten in place, as a Graph does
       std::vector<uint8_t> patched = blank.bytes;
@@ -304,26 +394,32 @@ int main(int argc, char** argv) {
         patchMemEntry(patched.data(), blank.pos[u.second], m.va, m.dev, m.host);
         patchU64(patched.data(), blank.pos[u.second].size, m.size);
       }
+      if (spu)
+        for (uint32_t e : {sp.varsMem, sp.tableMem}) patchMemEntry(patched.data(), blank.pos[e], s.mems[e].va, s.mems[e].dev, s.mems[e].host);
       for (const auto& u : sr)
         patchU64(patched.data(), blank.constPos[u.funccall][u.gpr], strideRegister(strides[u.image][u.dim]));
       patchedSame += patched == d.bytes;
       ++count;
       if (vsCapture) {
-        size_t first = SIZE_MAX;
-        for (size_t i = 0; i < std::min(d.bytes.size(), cap.bytes.size()) && first == SIZE_MAX; ++i)
-          if (d.bytes[i] != cap.bytes[i]) first = i;
-        const bool same = d.bytes == cap.bytes;
+        const std::string what = "node " + std::to_string(k) + " against " + like;
+        bool same = sameBytes(d.bytes, withOurPadding(d.bytes, cap.bytes), what);
+        if (spu && !cap.spuVars.empty()) same = sameBytes(sp.vars, cap.spuVars, what + " SPU variables") && same;
+        if (spu && !cap.spuTable.empty()) same = sameBytes(sp.table, cap.spuTable, what + " SPU table") && same;
         likeSame += same;
-        if (same) std::printf("node %zu: byte-identical to %s (%zu bytes)\n", k, like.c_str(), d.bytes.size());
-        else std::printf("node %zu: DIFFERS from %s: %zu bytes vs %zu, first difference at %#zx\n", k, like.c_str(),
-                         d.bytes.size(), cap.bytes.size(), first == SIZE_MAX ? std::min(d.bytes.size(), cap.bytes.size()) : first);
       }
-      const std::string out = std::string(argv[3]) + "/" + argv[2] + "." + std::to_string(k) +
-                              (p.bpuCores[k] > 1 ? "." + std::to_string(c) : std::string()) + ".bin";
-      FILE* o = std::fopen(out.c_str(), "wb");
-      if (!o) throw Error("cannot write " + out);
-      std::fwrite(d.bytes.data(), 1, d.bytes.size(), o);
-      std::fclose(o);
+      const std::string stem = std::string(argv[3]) + "/" + argv[2] + "." + std::to_string(k) +
+                               (p.bpuCores[k] > 1 ? "." + std::to_string(c) : std::string());
+      auto write = [](const std::string& out, const std::vector<uint8_t>& b) {
+        FILE* o = std::fopen(out.c_str(), "wb");
+        if (!o) throw Error("cannot write " + out);
+        std::fwrite(b.data(), 1, b.size(), o);
+        std::fclose(o);
+      };
+      write(stem + ".bin", d.bytes);
+      if (spu) {
+        write(stem + ".spuvars.bin", sp.vars);
+        write(stem + ".spu.bin", sp.table);
+      }
     }
     std::printf("%s: %zu descriptors written; patching a blank one in place gave the same bytes for %zu\n", argv[2],
                 count, patchedSame);
