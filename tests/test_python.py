@@ -4,8 +4,8 @@
 
 BPURT_TEST_MODELS lists small models (each graph's first input is filled with random data).
 With BPURT_REF_PYTHON naming a Python that has the vendor's `hbm_runtime` (libdnn), every
-output is also compared, element for element, with what the vendor runtime gives; graphs with
-MatMul CPU nodes are left out of that comparison (the vendor's MatMul kernel is not ours).
+output is also compared, element for element, with what the vendor runtime gives (graphs with
+MatMul CPU nodes too: a Graph's default MatMul is the vendor's arithmetic).
 """
 import json
 import os
@@ -184,8 +184,6 @@ def test_against_vendor_runtime(path, tmp_path):
     g = plain_graph(path)
     if g is None:
         pytest.skip("image inputs")
-    if "native::MatMul" in g.info.cpu_ops:
-        pytest.skip("MatMul CPU nodes: the vendor's kernel differs from ours")
     x = random_inputs(g, 7)
     ours = g(*x)
     inp, out = str(tmp_path / "in.npz"), str(tmp_path / "out.npz")

@@ -17,12 +17,15 @@
 // Limits (the graph's GraphInfo::unsupported says which applies):
 //   * nash-m and nash-e code on a one-core board (S100P) and nash-p code on a four-core
 //     board (S600), including graphs compiled for several cores;
-//   * CPU nodes: f32 rank-3 native::MatMul, views over the same bytes, and quantize /
-//     dequantize, Cast, ReduceSum, Softmax, Resize2dBilinearNHWC, Greater, ScatterND and
-//     GatherND on the types and layouts their vendor counterparts were compared on (each
-//     bit-identical); anything else is refused at load — there is no fallback to the vendor's
-//     kernels. Where the vendor's kernel would read or write out of bounds (an index out of
-//     range) run() throws instead;
+//   * CPU nodes: native::MatMul (f32, any batch; the vendor's arithmetic or fused, see
+//     MatMulKernel), Linear and LayerNorm / LayerNormNoAffine (f32, f16), BlockQuantize and
+//     BlockQuantizedTransRhsMatmul, quantize / dequantize, Cast, ReduceSum, Softmax,
+//     Resize2dBilinearNHWC, Greater, ScatterND, GatherND and views over the same bytes, on the
+//     types and layouts their vendor counterparts were compared on (each bit-identical);
+//     anything else is refused at load — there is no fallback to the vendor's kernels. Where
+//     the vendor's kernel would read or write out of bounds (an index out of range) run()
+//     throws instead;
+//   * SPU calls (code the compiler put on the BPU's RISC-V core) in nash-m files;
 //   * image inputs: NV12 planes whose row strides are given at run time (setInputStrides());
 //     no other dynamic shape or stride.
 //
@@ -107,8 +110,9 @@ struct GraphInfo {
 /// Memory another allocator owns, for Buffer::wrap(): anything from the vendor's hb_mem
 /// allocators — UCP's hbUCPMalloc*, a hardware decoder's or the camera's frames. It is mapped
 /// for the BPU by its CPU address the way the vendor runtime maps them: the driver asks ION
-/// what the buffer is, so pages scattered over several ION regions map correctly. Memory the
-/// driver does not know (plain malloc) is refused.
+/// what the buffer is (a buffer whose pages lie in several ION regions takes the same path,
+/// though that case has not been tried on a board). Memory the driver does not know (plain
+/// malloc) is refused.
 struct ExternalMemory {
   void* data = nullptr;   ///< the owner's CPU address of the first byte
   uint64_t size = 0;
