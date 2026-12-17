@@ -148,12 +148,17 @@ if(BPURT_BUILD_PYTHON)
     target_link_libraries(_bpurt PRIVATE bpurt)
     # Installed as <site-packages>/bpurt/_bpurt.so; libbpurt.so is in <prefix>/lib.
     set_target_properties(_bpurt PROPERTIES INSTALL_RPATH "$ORIGIN/../../..")
-    # A runnable package in the build tree: build/python/bpurt (PYTHONPATH=build/python).
+    # A runnable package in the build tree: build/python/bpurt (PYTHONPATH=build/python). The
+    # module is copied when it is relinked, the Python file whenever it changes.
     add_custom_command(TARGET _bpurt POST_BUILD
       COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/python/bpurt"
-      COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/python/bpurt/__init__.py"
-              "${CMAKE_CURRENT_BINARY_DIR}/python/bpurt/__init__.py"
       COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:_bpurt> "${CMAKE_CURRENT_BINARY_DIR}/python/bpurt/")
+    add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/python/bpurt/__init__.py"
+      COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/python/bpurt"
+      COMMAND ${CMAKE_COMMAND} -E copy "${CMAKE_CURRENT_SOURCE_DIR}/python/bpurt/__init__.py"
+              "${CMAKE_CURRENT_BINARY_DIR}/python/bpurt/__init__.py"
+      DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/python/bpurt/__init__.py")
+    add_custom_target(bpurt_python_package ALL DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/python/bpurt/__init__.py")
     set(BPURT_SITE_DIR "${CMAKE_INSTALL_LIBDIR}/python${Python_VERSION_MAJOR}.${Python_VERSION_MINOR}/site-packages")
     install(TARGETS _bpurt LIBRARY DESTINATION "${BPURT_SITE_DIR}/bpurt")
     install(FILES python/bpurt/__init__.py DESTINATION "${BPURT_SITE_DIR}/bpurt")
