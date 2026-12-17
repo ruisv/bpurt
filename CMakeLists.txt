@@ -68,7 +68,10 @@ endif()
 
 # ── bpurt-run: describe a model, or time it (tools/bpurt_run.cc) ──
 add_executable(bpurt_run tools/bpurt_run.cc)
-set_target_properties(bpurt_run PROPERTIES OUTPUT_NAME bpurt-run)
+set_target_properties(bpurt_run PROPERTIES OUTPUT_NAME bpurt-run
+  # installed: <prefix>/bin/bpurt-run finds <prefix>/lib/libbpurt.so (a conda env is not on
+  # the loader's path)
+  INSTALL_RPATH "$ORIGIN/../${CMAKE_INSTALL_LIBDIR}")
 target_link_libraries(bpurt_run PRIVATE bpurt)
 install(TARGETS bpurt_run RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 
