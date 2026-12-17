@@ -30,7 +30,7 @@ bpurt runs compiled BPU models (`.hbm`) on D-Robotics RDK S100 / S100P / S600 bo
 - **Image inputs**: the luma and chroma planes of NV12, with row strides given at run time. Files for the S100 / S100P need 32-byte alignment, files for the S600 need 64.
 - **Quantised tensors**: the s16 inputs, caches and logits from the vendor's LLM toolchain, with the scales libdnn gives.
 
-Anything it does not recognise is refused at load, with the reason; nothing is run on a guess. `bpurt::Model::describe()` lists, without loading the file, whether each graph can run.
+Anything it does not recognise is refused at load, with the reason; nothing is run on a guess. `bpurt::Model::describe()` lists, without loading the file, whether each graph can run. To test how a program copes with a file bpurt cannot run (falling back to the vendor runtime, say), set `BPURT_REFUSE=a.hbm:b.hbm`: the files listed are refused.
 
 ## Build (on the board)
 

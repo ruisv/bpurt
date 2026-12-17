@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <mutex>
@@ -220,6 +221,23 @@ Plan analyze(const HbmFile& f, uint32_t gi) {
     if (std::find(info.unsupported.begin(), info.unsupported.end(), why) == info.unsupported.end())
       info.unsupported.push_back(why);
   };
+
+  // A test hook: files listed in BPURT_REFUSE (paths separated by ':') are refused, so that a
+  // program's way around a file bpurt cannot run (the vendor runtime, say) can be tested with
+  // any model.
+  if (const char* list = std::getenv("BPURT_REFUSE")) {
+    char here[PATH_MAX];
+    const bool known = ::realpath(f.path.c_str(), here) != nullptr;
+    std::string all = list;
+    for (size_t at = 0; at <= all.size();) {
+      const size_t end = std::min(all.find(':', at), all.size());
+      const std::string one = all.substr(at, end - at);
+      char there[PATH_MAX];
+      if (!one.empty() && known && ::realpath(one.c_str(), there) && std::strcmp(here, there) == 0)
+        refuse("listed in BPURT_REFUSE");
+      at = end + 1;
+    }
+  }
 
   // nash-e (S100) files differ from nash-m (S100P) ones in their instructions, not in anything
   // this module builds: on an S100P the vendor runtime hands libbpu the same descriptor for
