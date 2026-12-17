@@ -26,10 +26,14 @@ constexpr uint32_t kFeatureSpu = 0x10000;   // the descriptor's first feature wo
 // copy as linked (in its ELF header) and from then on uses it as it is. Within one process, a
 // model loaded, run, released and loaded again (a fresh copy of its SPU code, in memory just
 // given back) hung the BPU on the first run after the reload: the task never finished, and only
-// ending the process cleared it. Processes run one after another had no trouble with the same
-// models. Which state the firmware keeps is not known, so nothing it may remember is ever moved
-// or rewritten here: each SPU ELF, and each pair of SPU tables, gets memory of its own once per
-// process and content, and every model and graph with the same bytes uses that memory.
+// ending the process cleared it. Across processes there is no such trouble, even while another
+// process keeps the BPU busy (and so powered) throughout: 24 processes running SPU models one
+// after another under bpurt, and 8 under the vendor runtime, all gave the right outputs, some
+// of them with their copy at the address, and on the physical memory, an earlier one had.
+// Whatever the firmware remembers ends with the process. Which state that is, is not known, so
+// within a process nothing it may remember is ever moved or rewritten here: each SPU ELF, and
+// each pair of SPU tables, gets memory of its own once per process and content, and every
+// model and graph with the same bytes uses that memory.
 struct Kept {
   std::mutex mu;
   std::map<std::vector<uint8_t>, std::unique_ptr<ImageBlock>> code;
