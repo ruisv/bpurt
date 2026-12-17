@@ -13,6 +13,7 @@ import numpy as _np
 
 from ._bpurt import __version__  # noqa: F401
 from ._bpurt import (  # noqa: F401
+    ANY_CORE,
     Buffer,
     Error,
     Event,
@@ -34,7 +35,7 @@ from ._bpurt import (  # noqa: F401
 )
 
 __all__ = [
-    "Buffer", "Error", "Event", "Graph", "GraphInfo", "Model", "Scratch", "Stream", "TensorInfo",
+    "ANY_CORE", "Buffer", "Error", "Event", "Graph", "GraphInfo", "Model", "Scratch", "Stream", "TensorInfo",
     "allocated_bytes", "bpu_memory", "bpu_memory_of", "bpu_status", "buffer_of", "clean", "device",
     "empty", "empty_for", "invalidate", "priority_from_ucp", "trace_start", "trace_stop", "tracing",
 ]

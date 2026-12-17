@@ -214,6 +214,7 @@ nb::dict memoryDict(const bpurt::BpuMemory& m) {
 NB_MODULE(_bpurt, m) {
   m.doc() = "bpurt: run compiled BPU graphs (.hbm) through libbpu alone";
   m.attr("__version__") = bpurt::version();
+  m.attr("ANY_CORE") = bpurt::kAnyCore;   // Graph(core=ANY_CORE): each run goes to the least busy core
   nb::exception<bpurt::Error>(m, "Error");
 
   nb::class_<TensorInfo>(m, "TensorInfo")
@@ -384,6 +385,7 @@ NB_MODULE(_bpurt, m) {
         d["cpu_ms"] = s.cpu_ms;
         d["bpu_segments"] = s.bpu_segments;
         d["cpu_regions"] = s.cpu_regions;
+        d["core"] = s.core;
         return d;
       })
       .def_prop_rw("priority", &Graph::priority, &Graph::setPriority);

@@ -4,6 +4,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <array>
 #include <chrono>
 #include <cstdio>
@@ -143,7 +144,21 @@ struct Graph::Impl {
   Clock::time_point runStart, queuedAt;
   bool turnHeld = false;   // the queued step is a multi-core node: see multiCoreTurn()
 
+  // GraphOptions::core == kAnyCore on a board with several cores: every one-core node has a
+  // descriptor (and task) per core, and each run picks the core (see pickCore()).
+  bool anyCore = false;
+  uint32_t variants = 1;      // descriptors per one-core node
+  uint32_t runCore = 0;       // the core this run's one-core nodes go to
+  bool loadHeld = false;      // this run is counted in coreLoad()[runCore]
+  // The descriptor of BPU node k for its j-th core (one-core nodes: the run's core).
+  uint32_t descOf(uint32_t k, uint32_t j) const {
+    return nodeDesc[k] + (plan->bpuCores[k] == 1 && anyCore ? runCore : j);
+  }
+  void pickCore();
+  void dropLoad();
+
   ~Impl() {
+    dropLoad();
     for (auto& d : descs) taskFree(d.task);   // cancels a task still queued
     devFree(slab);
     releaseTurn();
@@ -190,6 +205,12 @@ namespace {
 Gate& multiCoreTurn() {
   static Gate* g = new Gate;   // never destroyed: graphs released at exit may still need it
   return *g;
+}
+
+// Runs of kAnyCore graphs in flight in this process, per core.
+std::atomic<int>* coreLoad() {
+  static std::atomic<int>* l = new std::atomic<int>[kMaxCores]();   // never destroyed, as above
+  return l;
 }
 }  // namespace
 
@@ -261,11 +282,17 @@ void Graph::Impl::build() {
   for (const auto& im : plan->images) imageStrides.push_back(im.tightest);
   const uint32_t pid = (uint32_t)getpid();
   const uint64_t now = monotonicNs();
+  const uint32_t boardCores = std::min(coreCount(), kMaxCores);
+  anyCore = opt.core == kAnyCore && boardCores > 1;
+  variants = anyCore ? boardCores : 1;
+  const uint32_t fixedCore = opt.core == kAnyCore ? 0 : opt.core;
   uint64_t slabBytes = 0;
   for (size_t k = 0; k < plan->bpuNodes.size(); ++k) {
     nodeDesc.push_back((uint32_t)descs.size());
-    for (uint32_t i = 0; i < plan->bpuCores[k]; ++i) {
-      const uint32_t c = plan->bpuCores[k] == 1 ? opt.core : i;   // one-core nodes: where they were asked to run
+    const uint32_t count = plan->bpuCores[k] == 1 ? variants : plan->bpuCores[k];
+    for (uint32_t i = 0; i < count; ++i) {
+      // one-core nodes: where they were asked to run, or (kAnyCore) one descriptor per core
+      const uint32_t c = plan->bpuCores[k] == 1 ? (anyCore ? i : fixedCore) : i;
       std::vector<std::pair<int32_t, uint32_t>> uses;
       std::vector<StrideRegUse> sr;
       DescriptorSpec s = nodeDescriptorSpec(f, *plan, k, c, m->image, m->coreBase, &uses, &sr);
@@ -414,7 +441,9 @@ void Graph::Impl::configure() {
     for (size_t k = 0; k < plan->bpuNodes.size(); ++k)
       if (plan->bpuCores[k] > 1)
         for (uint32_t c = 0; c < plan->bpuCores[k]; ++c) taskBindCore(descs[nodeDesc[k] + c].task, c);
-      else if (opt.core != 0)   // a one-core node placed on another core, bound to it as the vendor runtime does
+      else if (anyCore)   // one descriptor per core, each bound to its core
+        for (uint32_t c = 0; c < variants; ++c) taskBindCore(descs[nodeDesc[k] + c].task, c);
+      else if (opt.core != 0 && opt.core != kAnyCore)   // placed on another core, bound to it as the vendor runtime does
         taskBindCore(descs[nodeDesc[k]].task, opt.core);
   } catch (...) {
     for (auto& d : descs) {
@@ -471,7 +500,7 @@ Graph::Graph(std::shared_ptr<Model> model, const std::string& name, GraphOptions
   }
   d.opt = options;
   const uint32_t cores = std::min(coreCount(), kMaxCores);
-  if (options.core >= cores)
+  if (options.core != kAnyCore && options.core >= cores)
     throw Error("graph " + name + ": GraphOptions::core " + std::to_string(options.core) + ", but this board has " +
                 std::to_string(cores) + " BPU core" + (cores == 1 ? "" : "s"));
   d.scratch = options.scratch ? options.scratch : d.m->scratch;
@@ -602,6 +631,37 @@ void Graph::Impl::releaseTurn() {
   multiCoreTurn().unlock();
 }
 
+// The core this run's one-core nodes go to: with kAnyCore, the one with the fewest runs of
+// this process in flight (ties taken in turn), counted until wait().
+void Graph::Impl::pickCore() {
+  if (!anyCore) {
+    runCore = opt.core == kAnyCore ? 0 : opt.core;
+    return;
+  }
+  static std::atomic<uint32_t> turn{0};
+  std::atomic<int>* load = coreLoad();
+  const uint32_t start = turn.fetch_add(1, std::memory_order_relaxed) % variants;
+  uint32_t best = start;
+  int least = load[start].load();
+  for (uint32_t j = 1; j < variants; ++j) {
+    const uint32_t c = (start + j) % variants;
+    const int v = load[c].load();
+    if (v < least) {
+      least = v;
+      best = c;
+    }
+  }
+  runCore = best;
+  load[runCore].fetch_add(1);
+  loadHeld = true;
+}
+
+void Graph::Impl::dropLoad() {
+  if (!loadHeld) return;
+  coreLoad()[runCore].fetch_sub(1);
+  loadHeld = false;
+}
+
 // A BPU node: its task, or one task per core handed over together.
 void Graph::Impl::submitStep(size_t i) {
   const uint32_t k = plan->steps[i].index, n = plan->bpuCores[k], first = nodeDesc[k];
@@ -609,7 +669,8 @@ void Graph::Impl::submitStep(size_t i) {
   uint32_t submitted = 0;
   int rc = 0;
   if (n == 1) {
-    rc = taskSubmit(descs[first].task, descs[first].core);
+    const Desc& d = descs[descOf(k, 0)];
+    rc = taskSubmit(d.task, d.core);
   } else {
     multiCoreTurn().lock();
     turnHeld = true;
@@ -639,12 +700,12 @@ void Graph::Impl::submitStep(size_t i) {
 
 // Wait for the BPU node of step `i`, submitted before; every task of it.
 void Graph::Impl::waitStep(size_t i) {
-  const uint32_t k = plan->steps[i].index, n = plan->bpuCores[k], first = nodeDesc[k];
+  const uint32_t k = plan->steps[i].index, n = plan->bpuCores[k];
   const int timeout = pendingOptions.timeout_ms > 0 ? pendingOptions.timeout_ms : opt.timeout_ms;
   for (uint32_t c = 0; c < n; ++c) {
-    const int rc = taskWait(descs[first + c].task, timeout);
+    const int rc = taskWait(descs[descOf(k, c)].task, timeout);
     if (rc != 0) {
-      for (uint32_t j = 0; j < n; ++j) taskCancel(descs[first + j].task);
+      for (uint32_t j = 0; j < n; ++j) taskCancel(descs[descOf(k, j)].task);
       queued = SIZE_MAX;
       broken = true;
       releaseTurn();
@@ -690,6 +751,7 @@ void Graph::Impl::finishRun() {
     }
   }
   st.total_ms = msSince(runStart);
+  st.core = runCore;
   stats = st;
   if (traceOn()) {
     char a[160];
@@ -706,7 +768,7 @@ void Graph::Impl::traceStep(size_t i, Clock::time_point start, Clock::time_point
   const std::string g = "\"graph\":\"" + traceEscape(plan->info.name) + "\"";
   if (s.bpu) {
     const std::string& name = file().nodes[plan->bpuNodes[s.index]].name;
-    for (uint32_t c = 0; c < plan->bpuCores[s.index]; ++c) traceBpu(c, name, start, end, g);
+    for (uint32_t c = 0; c < plan->bpuCores[s.index]; ++c) traceBpu(descs[descOf(s.index, c)].core, name, start, end, g);
     return;
   }
   const Region& r = plan->regions[s.index];
@@ -752,8 +814,10 @@ void Graph::submit(const RunOptions& options) {
     if (options.clean_inputs)
       for (int32_t s : d.plan->inputSlot) d.syncForDevice(s, 0, d.slots[s].size);
     d.queued = SIZE_MAX;
+    d.pickCore();
     if (!d.plan->steps.empty() && d.plan->steps[0].bpu) d.submitStep(0);
   } catch (...) {
+    d.dropLoad();
     gate.unlock();
     throw;
   }
@@ -767,10 +831,12 @@ void Graph::wait() {
   try {
     d.finishRun();
   } catch (...) {
+    d.dropLoad();
     d.inFlight = false;
     gate.unlock();
     throw;
   }
+  d.dropLoad();
   d.inFlight = false;
   gate.unlock();
 }

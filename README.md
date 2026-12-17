@@ -139,6 +139,8 @@ g.run(o);                                     // o.clean_inputs = true：先把 
 
 放到 1–3 号核时，任务描述符与厂商运行时为同一个核生成的逐字节相同。
 
+也可以不指定核：`GraphOptions::core = bpurt::kAnyCore`（Python 里 `core=bpurt.ANY_CORE`）时，图为每个核各备一套任务，每次运行去本进程在途工作最少的那个核，`lastRun().core` 记下去了哪个。几个这样的图各配一个 Scratch，从多个线程或流里一起跑，就会自己分摊到各核上。S600 上 8 个图、8 个线程，每个核正好分到四分之一的运行，输出逐位相同；吞吐与手工分核相同（yolov5x 4 核 473 vs 474 次/秒）。`bpurt-run perf --cores 4 --any` 可以测。
+
 ### 时间线（profiler）
 
 ```bash

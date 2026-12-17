@@ -139,6 +139,8 @@ To use all four cores, make one Graph per core, each with its own Scratch and st
 
 On cores 1–3, the task descriptors are byte-identical to the ones the vendor runtime builds for the same core.
 
+The core can also be left open: with `GraphOptions::core = bpurt::kAnyCore` (in Python `core=bpurt.ANY_CORE`) a graph keeps tasks for every core, and each run goes to the core with the least work of this process in flight; `lastRun().core` says which. Several such graphs, each with its own Scratch, run from threads or streams spread themselves over the cores. On an S600, 8 graphs on 8 threads gave each core exactly a quarter of the runs, outputs bit-identical, and the throughput of hand-placed graphs (yolov5x on 4 cores: 473 vs 474 runs/s). `bpurt-run perf --cores 4 --any` measures it.
+
 ### Timeline (profiler)
 
 ```bash

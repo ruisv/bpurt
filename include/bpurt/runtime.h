@@ -229,6 +229,10 @@ enum class MatMulKernel {
   Fused,
 };
 
+/// GraphOptions::core: let each run of a graph compiled for one core go to the core this
+/// process has the least work queued on.
+constexpr uint32_t kAnyCore = 0xffffffffu;
+
 struct GraphOptions {
   std::shared_ptr<Scratch> scratch;   ///< nullptr: the model's own
   int cpu_threads = 0;    ///< threads for CPU nodes, the caller included. 0: BPURT_CPU_THREADS
@@ -237,7 +241,10 @@ struct GraphOptions {
   /// The BPU core a graph compiled for one core runs on, on a board with several (the S600:
   /// 0..3); 0 elsewhere. To use several cores at once, make one Graph per core, each with its
   /// own Scratch, and run them from separate threads or streams. Graphs compiled for several
-  /// cores always run on cores 0..n-1.
+  /// cores always run on cores 0..n-1. kAnyCore: each run goes to the core with the fewest
+  /// runs of this process queued on it (the graph holds its tasks for every core); several
+  /// such graphs, each with its own Scratch, run from threads or streams spread themselves
+  /// over the cores. On a board with one core, the same as 0.
   uint32_t core = 0;
   int timeout_ms = 60000; ///< per BPU segment
   MatMulKernel matmul = MatMulKernel::Stock;
@@ -258,6 +265,7 @@ struct RunOptions {
 struct RunStats {
   double total_ms = 0, bpu_ms = 0, cpu_ms = 0;
   size_t bpu_segments = 0, cpu_regions = 0;
+  uint32_t core = 0;   ///< where the graph's one-core BPU nodes ran
 };
 
 /// One graph of a Model, ready to run: its task descriptors are built in the constructor,

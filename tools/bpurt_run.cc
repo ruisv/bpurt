@@ -1,15 +1,17 @@
 // bpurt-run — describe a compiled BPU model, or time it with random inputs.
 //
 //   bpurt-run info <model.hbm>
-//   bpurt-run perf <model.hbm> [--graph NAME] [--iters N] [--warmup N] [--cores K] [--threads N]
+//   bpurt-run perf <model.hbm> [--graph NAME] [--iters N] [--warmup N] [--cores K [--any]] [--threads N]
 //                              [--trace FILE]
 //
 // info lists every graph: inputs and outputs, BPU and CPU nodes, the CPU operators, and
 // whether bpurt runs it here (and why not), without loading the file into BPU memory.
 // perf loads the graph and runs it on random inputs: latency (one run at a time) and
 // throughput. With --cores K on a board with several BPU cores, a graph compiled for one core
-// runs as K copies, one per core, each on its own stream.
+// runs as K copies, one per core, each on its own stream. With --any the copies are not
+// placed: each run goes to the least busy core (GraphOptions::core = kAnyCore).
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -28,7 +30,7 @@ using Clock = std::chrono::steady_clock;
 [[noreturn]] void usage() {
   std::fprintf(stderr,
                "usage: bpurt-run info <model.hbm>\n"
-               "       bpurt-run perf <model.hbm> [--graph NAME] [--iters N] [--warmup N] [--cores K] [--threads N]\n"
+               "       bpurt-run perf <model.hbm> [--graph NAME] [--iters N] [--warmup N] [--cores K [--any]] [--threads N]\n"
                "                                  [--trace FILE]\n");
   std::exit(2);
 }
@@ -107,6 +109,7 @@ int perf(const std::string& path, int argc, char** argv) {
   std::string graph, trace;
   int iters = 100, warmup = 5, threads = 0;
   uint32_t cores = 1;
+  bool any = false;
   for (int i = 0; i < argc; ++i) {
     const std::string a = argv[i];
     auto next = [&]() -> std::string {
@@ -118,6 +121,7 @@ int perf(const std::string& path, int argc, char** argv) {
     else if (a == "--warmup") warmup = std::max(0, std::atoi(next().c_str()));
     else if (a == "--cores") cores = (uint32_t)std::max(1, std::atoi(next().c_str()));
     else if (a == "--threads") threads = std::atoi(next().c_str());
+    else if (a == "--any") any = true;
     else if (a == "--trace") trace = next();
     else usage();
   }
@@ -137,7 +141,7 @@ int perf(const std::string& path, int argc, char** argv) {
   for (uint32_t c = 0; c < cores; ++c) {
     bpurt::GraphOptions o;
     o.cpu_threads = threads;
-    o.core = gi.cores == 1 ? c : 0;
+    o.core = gi.cores == 1 ? (any ? bpurt::kAnyCore : c) : 0;
     if (c > 0) o.scratch = bpurt::Scratch::create();   // copies run at once: scratch of their own
     gs.push_back(std::make_unique<bpurt::Graph>(model, graph, o));
   }
@@ -168,11 +172,21 @@ int perf(const std::string& path, int argc, char** argv) {
   std::vector<std::unique_ptr<bpurt::Stream>> ss;
   for (uint32_t c = 0; c < cores; ++c) ss.push_back(std::make_unique<bpurt::Stream>(bpurt::StreamOptions{-1, "core" + std::to_string(c)}));
   const auto s0 = Clock::now();
-  for (int k = 0; k < iters * (int)cores; ++k) ss[k % cores]->launch(*gs[k % cores]);
+  std::unique_ptr<std::atomic<uint32_t>[]> used(new std::atomic<uint32_t>[cores]());   // with --any: runs per core
+  for (int k = 0; k < iters * (int)cores; ++k) {
+    bpurt::Graph* gp = gs[k % cores].get();
+    ss[k % cores]->launch(*gp);
+    if (any) ss[k % cores]->host([gp, u = used.get(), cores] { ++u[gp->lastRun().core % cores]; });
+  }
   for (auto& s : ss) s->synchronize();
   const double secs = std::chrono::duration<double>(Clock::now() - s0).count();
   std::printf("throughput: %.1f runs/s on %u core%s (%d runs in %.3f s)\n", iters * cores / secs, cores, cores == 1 ? "" : "s",
               iters * (int)cores, secs);
+  if (any) {
+    std::printf("runs per core:");
+    for (uint32_t c = 0; c < cores; ++c) std::printf(" %u", used[c].load());
+    std::printf("\n");
+  }
   if (!trace.empty()) {
     bpurt::traceStop();
     std::printf("trace: %s\n", trace.c_str());
