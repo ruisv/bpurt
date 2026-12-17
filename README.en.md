@@ -51,8 +51,8 @@ and keeps only libbpu's public header. Its acceptance line is a single one: ever
 bytes libdnn gives.
 
 - **Bit-identical, and checkable** — the reference is the vendor runtime, libdnn. On an S100P, a
-  77-file regression set gives every output of every graph byte for byte; every file the vendor
-  runtime runs on an S100P runs on bpurt (nash-p files need an S600). The comparison programs are
+  77-file regression set gives every output of every graph byte for byte; every model file on that
+  board the vendor runtime runs, bpurt runs too (nash-p files need an S600). The comparison programs are
   in the repository (see [Tests](#tests)).
 - **Much faster CPU nodes** — the nodes the compiler leaves on the CPU run on bpurt's own NEON
   kernels, bit-identical to the vendor's. The vendor's LayerNorm, Linear and block-quantized
@@ -455,14 +455,24 @@ tensors, min of 3; not under the timing lock, so indicative):
 | BlockQuantize | 9.0 ms | **0.56 ms** |
 | block-quantized MatMul | 14.0 ms | **0.86 ms** |
 
-**Through BCDL** (inference; libdnn with BCDL's own CPU kernels):
+**Through BCDL** (inference, median, the three runtimes alternating back to back; "libdnn" is the vendor's as shipped, which BCDL gives its own CPU kernels by default):
 
-| Model | libdnn | bpurt |
-|---|---|---|
-| YOLO26n detection | 1.14 ms | **0.98 ms** |
-| PointPillars voxel encoder | 21.1 ms | **14.4 ms** |
-| PP-OCR recognition | 4.78 ms | **2.84 ms** |
-| Silero VAD | 0.333 ms | **0.219 ms** |
+| Model | libdnn | libdnn + BCDL's CPU kernels | bpurt |
+|---|---|---|---|
+| YOLO26n detection | 1.14 ms | 1.14 ms | **0.98 ms** |
+| LingBot depth refinement (int16) | 1439.6 ms | 894.4 ms | 894.4 ms |
+| PointPillars voxel encoder | 285.7 ms | 21.1 ms | **14.2 ms** |
+| PointPillars backbone | 105.6 ms | 14.5 ms | **13.9 ms** |
+| PP-OCR recognition | 4.78 ms | 4.78 ms | **2.83 ms** |
+| Silero VAD | 0.34 ms | 0.33 ms | **0.22 ms** |
+
+**LLM (through BLLM, S100P)**: each cell is libdnn as the vendor ships it / libdnn with BLLM's CPU plugin / bpurt (median, each run its own process, the three alternating):
+
+| Model | prefill chunk | first token (300 tokens) | BPU memory |
+|---|---|---|---|
+| Qwen3.5-0.8B | 282 / 172 / **155** ms | 2.83 / 1.72 / **1.55** s | 1370 / 1370 / **1256** MiB |
+| Qwen3.5-2B | 306 / 195 / **179** ms | 3.05 / 1.95 / **1.79** s | 2478 / 2478 / **2362** MiB |
+| Qwen3.5-4B | 698 / 403 / **375** ms | 6.98 / 4.03 / **3.75** s | 5637 / 5637 / **5325** MiB |
 
 **S600, several cores**: one graph, one Scratch and one stream per core, 32 frames:
 
@@ -485,7 +495,7 @@ exactly a quarter of the runs, outputs bit-identical, and the throughput of hand
 | BPU memory | 17711 MiB | **13476 MiB** (−24%) |
 | a turn with a 970-token prompt | 20.2 s | **12.7 s** |
 
-The S100P numbers for each model size are in [BLLM](https://github.com/ruisv/bllm)'s changelog.
+Numbers for more models (the official LLM 2.0 packages among them) are in [BLLM](https://github.com/ruisv/bllm)'s changelog.
 
 To reproduce on the board: `bpurt-run perf` times one model; `tests/board_test.sh`, after the
 comparison, times both runtimes, each in its own process and in turn (libdnn, bpurt, bpurt,

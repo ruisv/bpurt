@@ -16,8 +16,9 @@ version may change the ABI: the library's soname carries major and minor (`libbp
 
 ## [0.2.0] — 2026-12-17
 
-Every file the vendor runtime runs on an RDK S100P now runs on bpurt, bit for bit; only nash-p
-files, which need an S600, are refused there.
+Every model file on the test RDK S100P that the vendor runtime runs — BCDL's, BLLM's and the
+77-file regression set — now runs on bpurt, bit for bit; only nash-p files, which need an S600,
+are refused there.
 
 ### Added
 - **CPU kernels for LayerNorm, Linear and block-quantized MatMul.** The vendor runtime runs these

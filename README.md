@@ -47,7 +47,7 @@ conda install -c https://mirrors.ruis.ai/conda -c conda-forge bpurt
 只留 libbpu 的公开头文件。验收线只有一条：每个输出都与 libdnn 给的逐字节相同。
 
 - **逐位一致，可以验证** —— 参照是厂商运行时 libdnn。S100P 上 77 个文件的回归集，每张图的每个
-  输出都逐字节相同；S100P 上厂商运行时能跑的文件，bpurt 都能跑（nash-p 文件要 S600）。比较程序
+  输出都逐字节相同；这块板上厂商运行时能跑的模型文件，bpurt 都能跑（nash-p 文件要 S600）。比较程序
   都在仓库里（见[测试](#测试)）。
 - **CPU 节点快得多** —— 编译器留在 CPU 上的节点用 bpurt 自己的 NEON 核算，结果与厂商的核逐位
   相同。厂商的 LayerNorm、Linear、分块量化 MatMul 是标量参考实现，bpurt 的快 6–16 倍：一个带
@@ -404,14 +404,24 @@ BCDL 的模型）的输出都与 libdnn 逐位相同。
 | BlockQuantize | 9.0 ms | **0.56 ms** |
 | 分块量化 MatMul | 14.0 ms | **0.86 ms** |
 
-**经 BCDL**（推理耗时；libdnn 一侧带 BCDL 自己的 CPU 核）：
+**经 BCDL**（推理耗时，中位数，三种运行时交替背靠背；“libdnn”是厂商原样，BCDL 默认给它加自己的 CPU 核）：
 
-| 模型 | libdnn | bpurt |
-|---|---|---|
-| YOLO26n 检测 | 1.14 ms | **0.98 ms** |
-| PointPillars 体素编码器 | 21.1 ms | **14.4 ms** |
-| PP-OCR 识别 | 4.78 ms | **2.84 ms** |
-| Silero VAD | 0.333 ms | **0.219 ms** |
+| 模型 | libdnn | libdnn + BCDL 的 CPU 核 | bpurt |
+|---|---|---|---|
+| YOLO26n 检测 | 1.14 ms | 1.14 ms | **0.98 ms** |
+| LingBot 深度补全（int16） | 1439.6 ms | 894.4 ms | 894.4 ms |
+| PointPillars 体素编码器 | 285.7 ms | 21.1 ms | **14.2 ms** |
+| PointPillars 骨干 | 105.6 ms | 14.5 ms | **13.9 ms** |
+| PP-OCR 识别 | 4.78 ms | 4.78 ms | **2.83 ms** |
+| Silero VAD | 0.34 ms | 0.33 ms | **0.22 ms** |
+
+**LLM（经 BLLM，S100P）**：每格依次是厂商原样的 libdnn / 加 BLLM CPU 插件的 libdnn / bpurt（中位数，每次运行一个进程、三种交替）：
+
+| 模型 | 每块 prefill | 首字延迟（300 token） | BPU 内存 |
+|---|---|---|---|
+| Qwen3.5-0.8B | 282 / 172 / **155** ms | 2.83 / 1.72 / **1.55** s | 1370 / 1370 / **1256** MiB |
+| Qwen3.5-2B | 306 / 195 / **179** ms | 3.05 / 1.95 / **1.79** s | 2478 / 2478 / **2362** MiB |
+| Qwen3.5-4B | 698 / 403 / **375** ms | 6.98 / 4.03 / **3.75** s | 5637 / 5637 / **5325** MiB |
 
 **S600 多核**：每核一张图、一个 Scratch、一个流，32 帧：
 
@@ -433,7 +443,7 @@ BCDL 的模型）的输出都与 libdnn 逐位相同。
 | BPU 内存 | 17711 MiB | **13476 MiB**（−24%） |
 | 970 token 提示的一轮对话 | 20.2 s | **12.7 s** |
 
-S100P 上各尺寸模型的数字见 [BLLM](https://github.com/ruisv/bllm) 的更新日志。
+更多模型（官方 LLM 2.0 包等）的数字见 [BLLM](https://github.com/ruisv/bllm) 的更新日志。
 
 在板上复现：`bpurt-run perf` 测单个模型；`tests/board_test.sh` 在比较之后给两种运行时计时，每种
 在自己的进程里跑、交替进行（libdnn、bpurt、bpurt、libdnn），并持有一个锁文件，用同一个锁的其他
