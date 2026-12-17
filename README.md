@@ -20,7 +20,13 @@ bpurt 在 D-Robotics RDK S100 / S100P / S600 上运行编译好的 BPU 模型（
 | S100P、S100（1 个 BPU 核） | nash-m、nash-e | |
 | S600（4 个 BPU 核） | nash-p | 包括多核编译的图 |
 
-- **CPU 算子**：MatMul（f32）、quantize / dequantize、Cast、ReduceSum、Softmax、Resize2dBilinearNHWC、Greater、ScatterND、GatherND，以及只改视图的节点。
+- **CPU 算子**：
+  - MatMul（f32）、Linear（f32、f16）、LayerNorm 和 LayerNormNoAffine（f32、f16，任意归约轴）；
+  - quantize / dequantize、按行动态量化的 BlockQuantize 和 int8 的 BlockQuantizedTransRhsMatmul；
+  - Cast、ReduceSum、Softmax、Resize2dBilinearNHWC、Greater、ScatterND、GatherND，以及只改视图的节点。
+
+  每个核的结果都与厂商自己的核逐位相同。厂商的 LayerNorm、Linear、分块量化 MatMul 是标量参考实现，bpurt 的向量化版本在 S100P 上快 6–16 倍（整模型例子：一个用 InstanceNorm 的 OSNet 81 → 8.4 ms）。
+  - f32 MatMul 有两种算法，用 `GraphOptions::matmul` 选：`Stock`（默认）与厂商的核逐位相同；`Fused` 用乘加融合，更快，与 BLLM 给厂商运行时的 CPU 插件相同。
 - **图像输入**：NV12 的亮度、色度两个平面，行距在运行时给。S100 / S100P 的文件要求 32 字节对齐，S600 的要求 64 字节。
 - **量化张量**：厂商 LLM 工具链产出的 s16 输入、缓存和 logits，scale 与 libdnn 给出的一致。
 

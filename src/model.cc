@@ -77,6 +77,7 @@ std::shared_ptr<Buffer> Buffer::create(uint64_t size) {
   b->impl_->mem = devAlloc(size, kMemCacheable, "bpurt_buffer");
   return b;
 }
+
 std::shared_ptr<Buffer> Buffer::wrap(ExternalMemory e) {
   if (!e.data || !e.size) throw Error("Buffer::wrap: no memory given");
   if (!e.clean != !e.invalidate) throw Error("Buffer::wrap: give both cache functions or neither");
@@ -253,16 +254,30 @@ Plan analyze(const HbmFile& f, uint32_t gi) {
   // ---- nodes
   std::set<std::string> ops;
   int32_t open = -1;   // the region still accepting MatMuls (none right after a BPU node)
+  // A MatMul operand as [batch, rows, cols]: a matrix is one batch; the dimensions before the
+  // last two are folded into one batch dimension, which they must step through as one.
   auto ref = [&](uint32_t vi, TensorRef* r) -> bool {
     const Variable& v = f.variables[vi];
     const Type& ty = f.types[v.type];
-    if (ty.tag != kTagTensor || ty.dims.size() != 3 || f.elemTag(ty) != kTagF32) return false;
-    for (int k = 0; k < 3; ++k) {
+    const size_t rank = ty.dims.size();
+    if (ty.tag != kTagTensor || rank < 2 || f.elemTag(ty) != kTagF32) return false;
+    for (size_t k = 0; k < rank; ++k)
       if (ty.dims[k] <= 0 || ty.dims[k] == kDynamic || ty.strides[k] == kDynamic) return false;
-      r->dims[k] = ty.dims[k];
-      r->strides[k] = ty.strides[k];
+    int64_t batch = 1, bstride = 0, prevStride = 0;
+    for (size_t k = 0; k + 2 < rank; ++k) {
+      if (ty.dims[k] == 1) continue;
+      if (batch > 1 && prevStride != ty.strides[k] * ty.dims[k]) return false;
+      batch *= ty.dims[k];
+      bstride = ty.strides[k];
+      prevStride = ty.strides[k];
     }
-    if (ty.strides[2] != 4 || ty.strides[1] <= 0 || ty.strides[0] < 0) return false;   // rows of contiguous floats
+    r->dims[0] = batch;
+    r->strides[0] = bstride;
+    for (int k = 1; k < 3; ++k) {
+      r->dims[k] = ty.dims[rank - 3 + k];
+      r->strides[k] = ty.strides[rank - 3 + k];
+    }
+    if (r->strides[2] != 4 || r->strides[1] <= 0 || r->strides[0] < 0) return false;   // rows of contiguous floats
     const Memspace& m = f.memspaces[v.memspace];
     r->slot = m.kind == kMsConstant ? -1 : p.slotOf[v.memspace];
     if (m.kind != kMsConstant && r->slot < 0) return false;
@@ -338,11 +353,17 @@ Plan analyze(const HbmFile& f, uint32_t gi) {
     }
     if (op == "native::MatMul" && n.params.size() == 3 && nOut == 1) {
       MatMulOp m;
-      const bool ok = ref(n.params[0], &m.out) && ref(n.params[1], &m.a) && ref(n.params[2], &m.b) &&
-                      m.out.slot >= 0 && m.a.dims[0] == m.out.dims[0] && m.b.dims[0] == m.out.dims[0] &&
-                      m.a.dims[1] == m.out.dims[1] && m.b.dims[2] == m.out.dims[2] && m.a.dims[2] == m.b.dims[1];
+      bool ok = ref(n.params[0], &m.out) && ref(n.params[1], &m.a) && ref(n.params[2], &m.b) && m.out.slot >= 0 &&
+                m.a.dims[1] == m.out.dims[1] && m.b.dims[2] == m.out.dims[2] && m.a.dims[2] == m.b.dims[1];
+      // A side with one batch is used for every batch of the output (numpy broadcasting).
+      for (TensorRef* t : {&m.a, &m.b}) {
+        if (!ok || t->dims[0] == m.out.dims[0]) continue;
+        ok = t->dims[0] == 1;
+        t->dims[0] = m.out.dims[0];
+        t->strides[0] = 0;
+      }
       if (!ok) {
-        refuse("native::MatMul " + n.name + " is not an f32 [b,m,k] x [b,k,n] product with contiguous rows");
+        refuse("native::MatMul " + n.name + " is not an f32 [..,m,k] x [..,k,n] product with contiguous rows");
         continue;
       }
       if (overlaps(m.out, m.a) || overlaps(m.out, m.b)) {

@@ -51,6 +51,7 @@ Type udeType(DType t) {
     case DType::S64: return Type::si64;
     case DType::Bool: return Type::bool8;
     case DType::F32: return Type::f32;
+    case DType::F16: return Type::f16;
     default: return Type::f64;
   }
 }
@@ -148,6 +149,13 @@ Attr aF64(double v) {
   a.dtype = DType::F64;
   a.bytes.resize(8);
   std::memcpy(a.bytes.data(), &v, 8);
+  return a;
+}
+Attr aF32(float v) {
+  Attr a;
+  a.dtype = DType::F32;
+  a.bytes.resize(4);
+  std::memcpy(a.bytes.data(), &v, 4);
   return a;
 }
 Attr aStr(const char* s) {
@@ -599,6 +607,178 @@ void viewCase(const char* what) {
 
 }  // namespace
 
+// ---------------------------------------------------------------- LayerNorm / Linear / block quantisation / MatMul
+
+typedef __fp16 f16;
+
+// Normal values with every seventh one large, so sums depend on their order.
+void fillNormal(Tensor& t, float sigma) {
+  std::normal_distribution<float> nd(0.3f, sigma);
+  for (int64_t i = 0; i < t.count(); ++i) {
+    const float v = nd(rng) * (rng() % 7 == 0 ? 50.f : 1.f);
+    if (t.dt == DType::F16) t.at<f16>(i) = (f16)v;
+    else t.at<float>(i) = v;
+  }
+}
+
+void layerNormCase(const char* what, DType t, std::vector<int64_t> shape, std::vector<int64_t> pad, std::vector<int64_t> axes,
+                   bool affine, float eps, bool refuse = false) {
+  Tensor in(t, shape, pad), out(t, shape, pad);
+  fillNormal(in, 2.f);
+  std::vector<int64_t> ws(shape.size(), 1);
+  for (int64_t a : axes) ws[a] = shape[a];
+  Tensor w(t, ws), b(t, ws);
+  fillNormal(w, 1.f);
+  fillNormal(b, 1.f);
+  std::vector<Tensor*> ins{&in};
+  if (affine) ins = {&in, &w, &b};
+  Case c{what, affine ? "native::LayerNorm" : "native::LayerNormNoAffine", &out, ins, {false, true, true}, {aI64s(axes), aF32(eps)},
+         [&](Tensor& o) {
+           if (affine)
+             return std::vector<ude::Variable>{ude::Variable(o.ref()), ude::Variable(in.ref()), ude::Variable(w.ref()),
+                                               ude::Variable(b.ref()), int64s(axes), ude::Variable(eps)};
+           return std::vector<ude::Variable>{ude::Variable(o.ref()), ude::Variable(in.ref()), int64s(axes), ude::Variable(eps)};
+         }};
+  if (refuse) refused(c);
+  else compare(c);
+}
+
+void linearCase(const char* what, DType t, std::vector<int64_t> lead, int64_t k, int64_t n) {
+  std::vector<int64_t> xs = lead, os = lead;
+  xs.push_back(k);
+  os.push_back(n);
+  Tensor in(t, xs), out(t, os), w(t, {n, k}), b(t, {n});
+  fillNormal(in, 1.f);
+  fillNormal(w, 0.05f);
+  fillNormal(b, 1.f);
+  Case c{what, "native::Linear", &out, {&in, &w, &b}, {false, true, true}, {}, [&](Tensor& o) {
+           return std::vector<ude::Variable>{ude::Variable(o.ref()), ude::Variable(in.ref()), ude::Variable(w.ref()),
+                                             ude::Variable(b.ref())};
+         }};
+  compare(c);
+}
+
+void blockQuantizedMatmulCase(const char* what, int64_t m, int64_t k, int64_t n) {
+  Tensor out(DType::F32, {m, n}), l(DType::S8, {m, k}), r(DType::S8, {n, k}), sl(DType::F32, {m, 1}), sr(DType::F32, {n, 1});
+  for (int64_t i = 0; i < l.count(); ++i) l.at<int8_t>(i) = int8_t(int(rng() % 255) - 127);
+  for (int64_t i = 0; i < r.count(); ++i) r.at<int8_t>(i) = int8_t(int(rng() % 255) - 127);
+  std::normal_distribution<float> nd(0.f, 1.f);
+  for (int64_t i = 0; i < m; ++i) sl.at<float>(i) = std::fabs(nd(rng)) * 0.01f + 1e-4f;
+  for (int64_t i = 0; i < n; ++i) sr.at<float>(i) = std::fabs(nd(rng)) * 0.01f + 1e-4f;
+  Case c{what, "native::BlockQuantizedTransRhsMatmul", &out, {&l, &r, &sl, &sr}, {false, true, false, true}, {}, [&](Tensor& o) {
+           return std::vector<ude::Variable>{ude::Variable(o.ref()), ude::Variable(l.ref()), ude::Variable(r.ref()),
+                                             ude::Variable(sl.ref()), ude::Variable(sr.ref())};
+         }};
+  compare(c);
+}
+
+// Two outputs, so not through compare(): both must be identical.
+void blockQuantizeCase(const char* what, int64_t m, int64_t k, int64_t block) {
+  Tensor x(DType::F32, {m, k});
+  fillNormal(x, 1.f);
+  // exact ties (scale 2^-3: x = (n + 0.5) / 8, max 127 / 8), an all-zero row, tiny rows, a negative maximum
+  for (int64_t j = 0; j < k; ++j) {
+    x.at<float>(0 * k + j) = (j == 0 ? 127.f : float(int(rng() % 200) - 100) + 0.5f) / 8.f;
+    if (m > 1) x.at<float>(1 * k + j) = 0.f;
+    if (m > 2) x.at<float>(2 * k + j) = j == 5 ? 1e-37f : 0.f;
+    if (m > 3) x.at<float>(3 * k + j) = j == 3 ? -5.f : 1e-3f * float(j % 7);
+  }
+  const int64_t nb = k / block;
+  Tensor qa(DType::S8, {m, k}), sa(DType::F32, {m, nb});
+  Tensor qb = qa, sb = sa;
+  std::vector<ude::Variable> v{ude::Variable(qa.ref()), ude::Variable(sa.ref()), ude::Variable(x.ref()), ude::Variable(block)};
+  std::vector<ude::Variable*> stack;
+  for (auto& q : v) stack.push_back(&q);
+  const ude::Kernel* theirs = stock("quant::BlockQuantize");
+  if (!theirs) {
+    std::printf("FAIL %-52s no stock kernel\n", what);
+    ++failures;
+    return;
+  }
+  const ude::Status st = theirs->invoke(stack);
+  if (st.failed()) {   // a layout the vendor's kernel does not take: ours must not take it either
+    std::string why;
+    CpuOperands r;
+    r.outputs = 2;
+    r.tensors = {qb.desc(), sb.desc(), x.desc()};
+    r.overlap.assign(3, std::vector<bool>(3, false));
+    r.same.assign(3, std::vector<bool>(3, false));
+    r.attrs = {aI64(block)};
+    const bool refusedToo = !makeCpuKernel("quant::BlockQuantize", r, &why);
+    std::printf("%s %-52s stock refuses (%s); ours %s\n", refusedToo ? "ok  " : "FAIL", what, std::string(st.getMsg()).c_str(),
+                refusedToo ? ("refuses: " + why).c_str() : "takes it");
+    failures += !refusedToo;
+    return;
+  }
+  CpuOperands o;
+  o.outputs = 2;
+  o.tensors = {qb.desc(), sb.desc(), x.desc()};
+  o.overlap.assign(3, std::vector<bool>(3, false));
+  o.same.assign(3, std::vector<bool>(3, false));
+  for (int i = 0; i < 3; ++i) o.overlap[i][i] = o.same[i][i] = true;
+  o.attrs = {aI64(block)};
+  std::string why;
+  auto mine = makeCpuKernel("quant::BlockQuantize", o, &why);
+  if (!mine) {
+    std::printf("FAIL %-52s ours refuses: %s\n", what, why.c_str());
+    ++failures;
+    return;
+  }
+  mine->prepare({nullptr, nullptr, nullptr});
+  mine->run({qb.buf.data(), sb.buf.data(), x.buf.data()}, threads);
+  int64_t dq = 0, ds = 0;
+  for (int64_t i = 0; i < qa.count(); ++i) dq += qa.at<int8_t>(i) != qb.at<int8_t>(i);
+  for (int64_t i = 0; i < sa.count(); ++i) ds += std::memcmp(&sa.at<float>(i), &sb.at<float>(i), 4) != 0;
+  std::string t;
+  if (timing) {
+    char s[96];
+    std::snprintf(s, sizeof s, "  stock %8.2f ms  ours %7.2f ms", msOf([&] { (void)theirs->invoke(stack); }),
+                  msOf([&] { mine->run({qb.buf.data(), sb.buf.data(), x.buf.data()}, threads); }));
+    t = s;
+  }
+  if (dq || ds) {
+    ++failures;
+    std::printf("FAIL %-52s %lld values and %lld scales differ\n", what, (long long)dq, (long long)ds);
+  } else {
+    std::printf("ok   %-52s %lld values, %lld scales identical%s\n", what, (long long)qa.count(), (long long)sa.count(), t.c_str());
+  }
+}
+
+// The stock-exact f32 MatMul (graph.cc runs it for MatMulKernel::Stock) against the vendor's.
+void matmulStockCase(const char* what, int64_t m, int64_t k, int64_t n, int64_t padB) {
+  Tensor a(DType::F32, {m, k}), b(DType::F32, {k, n}, {0, padB}), want(DType::F32, {m, n}), got(DType::F32, {m, n});
+  fillNormal(a, 1.f);
+  fillNormal(b, 0.05f);
+  std::vector<ude::Variable> v{ude::Variable(want.ref()), ude::Variable(a.ref()), ude::Variable(b.ref())};
+  std::vector<ude::Variable*> stack;
+  for (auto& q : v) stack.push_back(&q);
+  const ude::Kernel* theirs = stock("native::MatMul");
+  if (!theirs || theirs->invoke(stack).failed()) {
+    std::printf("FAIL %-52s stock failed\n", what);
+    ++failures;
+    return;
+  }
+  auto ours = [&] {
+    matmulStockF32(&a.at<float>(0), (size_t)a.stride[0], &b.at<float>(0), (size_t)b.stride[0], &got.at<float>(0),
+                   (size_t)got.stride[0], (size_t)m, (size_t)k, (size_t)n);
+  };
+  ours();
+  int64_t d = 0;
+  for (int64_t i = 0; i < want.count(); ++i) d += std::memcmp(&want.at<float>(i), &got.at<float>(i), 4) != 0;
+  std::string t;
+  if (timing) {
+    char s[96];
+    std::snprintf(s, sizeof s, "  stock %8.2f ms  ours %7.2f ms", msOf([&] { (void)theirs->invoke(stack); }), msOf(ours));
+    t = s;
+  }
+  if (d) {
+    ++failures;
+    std::printf("FAIL %-52s %lld of %lld elements differ\n", what, (long long)d, (long long)want.count());
+  } else {
+    std::printf("ok   %-52s %lld elements identical%s\n", what, (long long)want.count(), t.c_str());
+  }
+}
+
 int main(int argc, char** argv) {
   timing = argc > 1 && std::strcmp(argv[1], "--time") == 0;
   std::printf("%s\n", hbDNNGetVersion());
@@ -681,6 +861,38 @@ int main(int argc, char** argv) {
   gatherTuplesCase("gatherND [6,5,7] padded by [3,4,2] tuples");
 
   viewCase("view [2,3,5] -> [5,6] elsewhere (refused)");
+
+  castCase("cast siglip s64 -> s16 [1,256]", DType::S64, DType::S16, {1, 256}, false);
+  castCase("cast s64 -> s16 wide range", DType::S64, DType::S16, {4099}, false);
+  castCase("cast s64 -> s16, saturate", DType::S64, DType::S16, {4099}, true);
+
+  const float epsOsnet = 9.999999747378752e-06f, epsSiglip = 9.999999974752427e-07f;
+  layerNormCase("layernorm noaffine OSNet [1,128,64,64] axes 1,2", DType::F32, {1, 128, 64, 64}, {}, {1, 2}, false, epsOsnet);
+  layerNormCase("layernorm noaffine [1,24,20,18] axes 1,2 (lane tail)", DType::F32, {1, 24, 20, 18}, {}, {1, 2}, false, epsOsnet);
+  layerNormCase("layernorm noaffine [2,9,7,5] axes 1,2, rows padded", DType::F32, {2, 9, 7, 5}, {0, 0, 0, 3}, {1, 2}, false, epsOsnet);
+  layerNormCase("layernorm noaffine [37,300] axis 1", DType::F32, {37, 300}, {}, {1}, false, epsOsnet);
+  layerNormCase("layernorm noaffine f16 [1,16,12,20] axes 1,2", DType::F16, {1, 16, 12, 20}, {}, {1, 2}, false, epsOsnet);
+  layerNormCase("layernorm f32 [1,64,1152] axis 2", DType::F32, {1, 64, 1152}, {}, {2}, true, epsSiglip);
+  layerNormCase("layernorm f32 [3,17,200] axis 2, rows padded", DType::F32, {3, 17, 200}, {0, 0, 8}, {2}, true, epsSiglip);
+  layerNormCase("layernorm f32 [5,6,7,8] axes 2,3", DType::F32, {5, 6, 7, 8}, {}, {2, 3}, true, epsSiglip);
+  layerNormCase("layernorm siglip f16 [1,256,1152] axis 2", DType::F16, {1, 256, 1152}, {}, {2}, true, epsSiglip);
+  layerNormCase("layernorm affine over axis 1 of 3 (refused)", DType::F32, {4, 5, 6}, {}, {1}, true, epsSiglip, true);
+
+  linearCase("linear siglip f16 [1,256,1152] x [1152,1152]^T", DType::F16, {1, 256}, 1152, 1152);
+  linearCase("linear siglip f16 [1,256,1152] x [4304,1152]^T", DType::F16, {1, 256}, 1152, 4304);
+  linearCase("linear f16 [7,33] x [19,33]^T", DType::F16, {7}, 33, 19);
+  linearCase("linear f32 [2,5,300] x [77,300]^T", DType::F32, {2, 5}, 300, 77);
+  linearCase("linear f32 [1,512] x [365,512]^T", DType::F32, {1}, 512, 365);
+
+  matmulStockCase("matmul stock r18 fc [1,512] x [512,365] rows->384", 1, 512, 365, 19);
+  matmulStockCase("matmul stock [37,129] x [129,70]", 37, 129, 70, 0);
+  matmulStockCase("matmul stock [64,1024] x [1024,256]", 64, 1024, 256, 0);
+
+  blockQuantizeCase("blockquantize pi05 [532,2048] block 2048", 532, 2048, 2048);
+  blockQuantizeCase("blockquantize [9,256] block 64", 9, 256, 64);
+  blockQuantizeCase("blockquantize [6,100] block 100 (no vector tail)", 6, 100, 100);
+  blockQuantizedMatmulCase("blockquantized matmul [64,2048] x [512,2048]^T", 64, 2048, 512);
+  blockQuantizedMatmulCase("blockquantized matmul [9,100] x [13,100]^T (tails)", 9, 100, 13);
 
   std::printf("%s\n", failures ? "FAILED" : "all identical");
   return failures != 0;

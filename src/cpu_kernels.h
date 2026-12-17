@@ -24,6 +24,24 @@
 //   native::ScatterND f32          out = data, then out[index] = update, in order
 //   native::GatherND               rows of the table picked by the index tuples
 //
+// and in cpu_nn.cc (vectorised across outputs or groups, never within one sum, so each sum
+// keeps the vendor's order):
+//
+//   native::MatMul f32 (Stock)     each output a sum in order of k of rounded products, from 0
+//   native::LayerNorm, LayerNormNoAffine f32 / f16, over any set of axes
+//                                  m = sum of x * (1/N) in index order; v = sum of
+//                                  (d * d) * (1/N), d = x - m; y = (x - m) / sqrtf(v + eps);
+//                                  affine y * w + b. f16: statistics in float, the normalised
+//                                  value rounded to f16 before the affine step, which is float
+//                                  again and rounded at the end
+//   native::Linear f32             y = b + x0 * W[n,0] + x1 * W[n,1] + ..., in order, unfused
+//   native::Linear f16             the same in f16 with fused multiply-adds: acc = f16(b), then
+//                                  acc = fma16(x, W, acc) in order of k
+//   quant::BlockQuantize f32 -> s8 one block per row: s = max|x| * (1 / 127) + 2^-128 (an
+//                                  all-zero row gets 2^-128, not 0); q = round_half_even(x / s)
+//   native::BlockQuantizedTransRhsMatmul s8 x s8^T -> f32
+//                                  y = float(exact integer dot product) * (sl[m] * sr[n])
+//
 // A native::View over the same bytes needs no kernel (model.cc); one whose output lies
 // elsewhere is refused: the vendor's kernel writes nothing then, and no model has one.
 //
@@ -88,11 +106,23 @@ class CpuKernel {
 // whether tensors i and j may share bytes; `same(i, j)` whether they are the same bytes in the
 // same layout.
 struct CpuOperands {
-  std::vector<TensorDesc> tensors;
+  std::vector<TensorDesc> tensors;   // outputs first, then inputs
+  size_t outputs = 1;
   std::vector<Attr> attrs;
   std::vector<std::vector<bool>> overlap, same;   // [i][j]
 };
 std::unique_ptr<CpuKernel> makeCpuKernel(const std::string& op, const CpuOperands& operands, std::string* why);
+
+// The kernels of cpu_nn.cc, which makeCpuKernel() hands these operators to.
+std::unique_ptr<CpuKernel> makeLayerNorm(const CpuOperands& o, bool affine, std::string* why);
+std::unique_ptr<CpuKernel> makeLinear(const CpuOperands& o, std::string* why);
+std::unique_ptr<CpuKernel> makeBlockQuantize(const CpuOperands& o, std::string* why);
+std::unique_ptr<CpuKernel> makeBlockQuantizedMatmul(const CpuOperands& o, std::string* why);
+
+// C[m,n] = A[m,:] x B[:,n] in f32, bit for bit the vendor's native::MatMul (MatMulKernel::Stock).
+// Row strides in bytes; elements of a row contiguous.
+void matmulStockF32(const float* a, size_t sa, const float* b, size_t sb, float* c, size_t sc, size_t m, size_t k,
+                    size_t n);
 
 // Whether makeCpuKernel() knows operator `op` at all.
 bool cpuKernelKnown(const std::string& op);

@@ -304,6 +304,8 @@ class OwnEngine : public Engine {
       bpurt::GraphOptions o;
       o.cpu_threads = threads;
       o.core = gCore;
+      // With a CPU-kernel plugin, libdnn's MatMul is the plugin's fused one.
+      if (std::getenv("HB_NN_CUSTOM_LIB_PATH")) o.matmul = bpurt::MatMulKernel::Fused;
       const auto t1 = Clock::now();
       g_.push_back(std::make_unique<bpurt::Graph>(model_, n, o));
       const auto& i = g_.back()->info();

@@ -20,7 +20,13 @@ bpurt runs compiled BPU models (`.hbm`) on D-Robotics RDK S100 / S100P / S600 bo
 | S100P, S100 (1 BPU core) | nash-m, nash-e | |
 | S600 (4 BPU cores) | nash-p | including graphs compiled for several cores |
 
-- **CPU operators**: MatMul (f32), quantize / dequantize, Cast, ReduceSum, Softmax, Resize2dBilinearNHWC, Greater, ScatterND, GatherND, and nodes that only re-view bytes.
+- **CPU operators**:
+  - MatMul (f32), Linear (f32, f16), LayerNorm and LayerNormNoAffine (f32, f16, over any axes);
+  - quantize / dequantize, the per-row dynamic BlockQuantize and the int8 BlockQuantizedTransRhsMatmul;
+  - Cast, ReduceSum, Softmax, Resize2dBilinearNHWC, Greater, ScatterND, GatherND, and nodes that only re-view bytes.
+
+  Every kernel gives the vendor's own kernel's results bit for bit. The vendor's LayerNorm, Linear and block-quantized MatMul are scalar reference code; bpurt's vectorised ones are 6–16x faster on an S100P (a whole model: an OSNet with InstanceNorm, 81 -> 8.4 ms).
+  - f32 MatMul has two algorithms, chosen with `GraphOptions::matmul`: `Stock` (the default) is bit-identical to the vendor's kernel; `Fused` uses fused multiply-adds, is faster, and is what BLLM's CPU plugin for the vendor runtime computes.
 - **Image inputs**: the luma and chroma planes of NV12, with row strides given at run time. Files for the S100 / S100P need 32-byte alignment, files for the S600 need 64.
 - **Quantised tensors**: the s16 inputs, caches and logits from the vendor's LLM toolchain, with the scales libdnn gives.
 

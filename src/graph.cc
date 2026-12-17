@@ -12,6 +12,7 @@
 
 #include "cpu/matmul.h"
 #include "cpu/worker_pool.h"
+#include "cpu_kernels.h"
 #include "descriptor.h"
 #include "internal.h"
 #include "tracing.h"
@@ -114,6 +115,7 @@ struct Graph::Impl {
 
   struct RegionRun {
     const Region* r = nullptr;
+    bool stockMatMul = true;   // GraphOptions::matmul
     std::vector<std::array<uint8_t*, 3>> ptrs;   // per op: out, a, b
     std::vector<std::unique_ptr<CpuKernel>> kernels;   // per Region::kernels entry
     std::vector<std::vector<uint8_t*>> operands;       // and the addresses of its tensors
@@ -293,6 +295,7 @@ void Graph::Impl::build() {
   for (const auto& r : plan->regions) {
     RegionRun rr;
     rr.r = &r;
+    rr.stockMatMul = opt.matmul == MatMulKernel::Stock;
     rr.ptrs.resize(r.ops.size());
     for (const KernelNode& k : r.kernels) {
       std::string why;
@@ -431,10 +434,11 @@ void Graph::Impl::job(void* arg, uint32_t b) {
   for (size_t k = 0; k < rr.r->ops.size(); ++k) {
     const MatMulOp& m = rr.r->ops[k];
     const auto& p = rr.ptrs[k];
-    cpu::matmul(reinterpret_cast<const float*>(p[1] + b * m.a.strides[0]), (size_t)m.a.strides[1],
-                    reinterpret_cast<const float*>(p[2] + b * m.b.strides[0]), (size_t)m.b.strides[1],
-                    reinterpret_cast<float*>(p[0] + b * m.out.strides[0]), (size_t)m.out.strides[1],
-                    (size_t)m.a.dims[1], (size_t)m.a.dims[2], (size_t)m.b.dims[2]);
+    (rr.stockMatMul ? matmulStockF32 : cpu::matmul)(
+        reinterpret_cast<const float*>(p[1] + b * m.a.strides[0]), (size_t)m.a.strides[1],
+        reinterpret_cast<const float*>(p[2] + b * m.b.strides[0]), (size_t)m.b.strides[1],
+        reinterpret_cast<float*>(p[0] + b * m.out.strides[0]), (size_t)m.out.strides[1], (size_t)m.a.dims[1],
+        (size_t)m.a.dims[2], (size_t)m.b.dims[2]);
   }
 }
 

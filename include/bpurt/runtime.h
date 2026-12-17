@@ -213,6 +213,17 @@ class Model {
   std::unique_ptr<Impl> impl_;
 };
 
+/// How a graph's f32 native::MatMul CPU nodes are computed.
+enum class MatMulKernel {
+  /// Bit for bit what the vendor runtime's own kernel computes: each output a sum, in order
+  /// of k, of rounded products. Vectorised across outputs, so the order stays the vendor's.
+  Stock,
+  /// Fused multiply-adds, blocked: faster and no less accurate, but not bit-identical to the
+  /// vendor's kernel. It is what BLLM's CPU plugin for the vendor runtime computes, so a
+  /// graph run this way matches the vendor runtime with that plugin loaded.
+  Fused,
+};
+
 struct GraphOptions {
   std::shared_ptr<Scratch> scratch;   ///< nullptr: the model's own
   int cpu_threads = 0;    ///< threads for CPU nodes, the caller included. 0: BPURT_CPU_THREADS
@@ -224,6 +235,7 @@ struct GraphOptions {
   /// cores always run on cores 0..n-1.
   uint32_t core = 0;
   int timeout_ms = 60000; ///< per BPU segment
+  MatMulKernel matmul = MatMulKernel::Stock;
 };
 
 struct RunOptions {

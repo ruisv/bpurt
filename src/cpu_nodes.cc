@@ -52,12 +52,13 @@ bool planKernelNode(const HbmFile& f, Plan& p, uint32_t ni, std::string* why) {
 
   size_t outputs = 0;
   for (const auto& v : n.vars) outputs += v.usage == kUseOutput;
-  if (outputs != 1) return fail("has " + std::to_string(outputs) + " outputs");
+  if (outputs < 1) return fail("has no output");
 
   // Parameters: the output, then the operator's inputs — tensors first, attributes after.
   KernelNode k;
   k.node = ni;
   k.op = op;
+  k.operands.outputs = outputs;
   bool attrs = false;
   for (size_t i = 0; i < n.params.size(); ++i) {
     const Variable& v = f.variables[n.params[i]];
