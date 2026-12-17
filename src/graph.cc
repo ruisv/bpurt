@@ -736,7 +736,7 @@ void Graph::Impl::traceStep(size_t i, Clock::time_point start, Clock::time_point
 
 void Graph::submit(const RunOptions& options) {
   Impl& d = *impl_;
-  if (d.broken) throw Error("graph " + d.plan->info.name + ": an earlier run failed on the BPU; create the graph again");
+  if (d.broken) throw Error("graph " + d.plan->info.name + ": an earlier run failed on the BPU; reset() it, or create it again");
   if (d.inFlight) throw Error("graph " + d.plan->info.name + ": submitted twice without wait()");
   Gate& gate = Access::of(*d.scratch).run;
   gate.lock();
@@ -776,6 +776,25 @@ void Graph::wait() {
 }
 
 bool Graph::pending() const { return impl_->inFlight; }
+bool Graph::broken() const { return impl_->broken; }
+
+void Graph::reset() {
+  Impl& d = *impl_;
+  if (d.inFlight) throw Error("graph " + d.plan->info.name + ": reset() while a run is in flight; wait() for it first");
+  Gate& gate = Access::of(*d.scratch).run;
+  gate.lock();
+  // The failed run cancelled its tasks; free them all (a task still running is cancelled
+  // first). The next run allocates and configures new ones (configure()).
+  for (auto& x : d.descs) {
+    taskFree(x.task);
+    x.task = 0;
+  }
+  d.configured = false;
+  d.queued = SIZE_MAX;
+  d.broken = false;
+  d.ioDirty = true;
+  gate.unlock();
+}
 
 void Graph::run(const RunOptions& options) {
   submit(options);

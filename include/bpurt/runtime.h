@@ -324,6 +324,13 @@ class Graph {
   void submit(const RunOptions& options = {});
   void wait();
   bool pending() const;   ///< submitted and not yet waited for
+  /// After a run failed on the BPU (a timeout, a task the BPU did not finish): take the graph
+  /// back into use. Its BPU tasks were cancelled when the run failed; this frees them, and the
+  /// next run builds new ones from the same descriptors. Buffers and bindings stay; outputs
+  /// hold whatever the failed run left. Not while a run is in flight. Until then, a graph
+  /// whose run failed refuses to run again (broken() is true).
+  void reset();
+  bool broken() const;
   const RunStats& lastRun() const;
 
   /// libbpu task priority, applied from the next run(): 0 is the lowest, larger values

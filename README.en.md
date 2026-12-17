@@ -59,6 +59,8 @@ g.run(o);                // outputs are invalidated: read them
 const float* out = static_cast<const float*>(g.outputData(0));
 ```
 
+When a run fails on the BPU (say it exceeds `GraphOptions::timeout_ms` or `RunOptions::timeout_ms`), the graph is marked `broken()` and refuses to run; `g.reset()` frees the cancelled BPU tasks and the graph runs again, with no need to build it anew.
+
 Inputs and outputs live in `bpurt::Buffer`s. `Buffer::create()` allocates through libbpu. `Buffer::wrap()` uses memory from the vendor's hb_mem allocators without copying it: UCP, a decoder's or the camera's frames. One Buffer can be bound to an output of one graph and an input of another, which is how an LLM's decode and prefill pass their caches back and forth.
 
 ### Python
@@ -156,6 +158,7 @@ bputop --json     # machine-readable
 | `bpurt_stream_test` | streams and events give what plain runs give; ordering, cross-stream waits, failure propagation |
 | `bpurt_kernels_vs_stock` | the CPU kernels against the vendor's, called directly (needs the vendor's kernel headers) |
 | `bpurt_desc_dump` | writes the task descriptors built for a graph, without running it |
+| `bpurt_reset_test` | a run made to fail with a timeout; after `reset()` the outputs are bit-identical to before and memory is unchanged |
 | `tests/test_python.py` | the Python package; with `BPURT_REF_PYTHON` (a Python that has the vendor's `hbm_runtime`), every output element against libdnn |
 
 ## License

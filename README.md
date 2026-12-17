@@ -59,6 +59,8 @@ g.run(o);                // 输出已经 invalidate，可以直接读
 const float* out = static_cast<const float*>(g.outputData(0));
 ```
 
+一次运行在 BPU 上失败（比如超过 `GraphOptions::timeout_ms` 或 `RunOptions::timeout_ms`）后，图会标为 `broken()`，拒绝再跑；调用 `g.reset()` 释放被取消的 BPU 任务，之后照常运行，不用重建图。
+
 输入输出放在 `bpurt::Buffer` 里。`Buffer::create()` 通过 libbpu 分配。`Buffer::wrap()` 可以不拷贝地使用厂商 hb_mem 分配器的内存，比如 UCP、解码器或相机的帧。同一个 Buffer 可以绑到一张图的输出和另一张图的输入，LLM 的 decode 和 prefill 就是这样交换缓存的。
 
 ### Python
@@ -156,6 +158,7 @@ bputop --json     # 机器可读
 | `bpurt_stream_test` | 流和事件的结果与同步运行一致；顺序、跨流等待、失败传递 |
 | `bpurt_kernels_vs_stock` | CPU 核与厂商的核直接对比（需要厂商 kernel 头文件） |
 | `bpurt_desc_dump` | 不运行，只输出生成的任务描述符 |
+| `bpurt_reset_test` | 故意超时让一次运行失败，`reset()` 后输出与之前逐位相同，内存不变 |
 | `tests/test_python.py` | Python 包。设了 `BPURT_REF_PYTHON`（带厂商 `hbm_runtime` 的 Python）时，逐元素与 libdnn 对比 |
 
 ## 许可

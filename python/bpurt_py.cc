@@ -328,6 +328,9 @@ NB_MODULE(_bpurt, m) {
           "core: the BPU core a graph compiled for one core runs on (boards with several, e.g. 0..3 on the S600). "
           "matmul: 'stock' computes f32 MatMul nodes bit for bit as the vendor runtime does, 'fused' with fused "
           "multiply-adds (faster; what BLLM's CPU plugin computes)")
+      .def("reset", &Graph::reset, nb::call_guard<nb::gil_scoped_release>(),
+           "after a run failed on the BPU (a timeout): free its cancelled tasks so the graph runs again")
+      .def_prop_ro("broken", &Graph::broken, "a run failed on the BPU and reset() has not been called since")
       .def_prop_ro("info", &Graph::info, nb::rv_policy::reference_internal)
       .def_prop_ro("inputs", [](const Graph& g) { return g.info().inputs; })
       .def_prop_ro("outputs", [](const Graph& g) { return g.info().outputs; })
