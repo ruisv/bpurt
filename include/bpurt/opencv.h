@@ -39,6 +39,8 @@ namespace detail {
 
 // Every Mat made through it holds a Buffer; the Buffer goes when the last Mat sharing it does.
 class Allocator final : public ::cv::MatAllocator {
+  static constexpr size_t kAutoStep = 0x7fffffff;   // CV_AUTOSTEP, which OpenCV 4 keeps in its C API headers
+
  public:
   ::cv::UMatData* allocate(int dims, const int* sizes, int type, void* data0, size_t* step, ::cv::AccessFlag flags,
                            ::cv::UMatUsageFlags usage) const override {
@@ -47,7 +49,7 @@ class Allocator final : public ::cv::MatAllocator {
     size_t total = CV_ELEM_SIZE(type);
     for (int i = dims - 1; i >= 0; --i) {
       if (step) {
-        if (data0 && step[i] != CV_AUTOSTEP) {
+        if (data0 && step[i] != kAutoStep) {
           if (total > step[i]) throw Error("bpurt::cv: a step smaller than the row it holds");
           total = step[i];
         } else {
