@@ -37,6 +37,14 @@ class Builder {
     fields_.push_back({uint16_t(4 + 2 * slot), p});
     return p;
   }
+  // A struct stored in the table: its bytes as they are, at its alignment.
+  size_t addStruct(int slot, const uint8_t* bytes, size_t n, size_t alignment) {
+    align(n, alignment);
+    makeSpace(n);
+    std::memcpy(&buf_[head_], bytes, n);
+    fields_.push_back({uint16_t(4 + 2 * slot), used()});
+    return used();
+  }
   size_t end() {
     const size_t obj = push<uint32_t>(0xF0F0F0F0u);   // the vtable offset, patched below
     uint16_t vtLen = 4;
@@ -213,6 +221,7 @@ size_t funcCall(Builder& b, const FuncCallSpec& fc, std::vector<size_t>* coreBas
   size_t attr = 0;
   if (fc.attr) {
     b.start();
+    if (fc.attrValue) b.add<uint32_t>(0, fc.attrValue);
     attr = b.end();
   }
   const size_t gv = b.vectorOffsets(gprs);
@@ -248,6 +257,12 @@ std::vector<uint8_t> buildDetail(const DescriptorSpec& s, std::vector<std::vecto
   b.add<uint64_t>(1, s.uid);
   b.add<uint32_t>(0, s.pid);
   const size_t dbg = b.end();
+  size_t spu = 0;
+  if (s.spuTable >= 0) {
+    b.start();
+    if (s.spuTable) b.add<uint32_t>(0, (uint32_t)s.spuTable);
+    spu = b.end();
+  }
   const size_t nm = b.string(s.name);
   b.start();
   b.add<uint8_t>(0, 1);
@@ -256,6 +271,7 @@ std::vector<uint8_t> buildDetail(const DescriptorSpec& s, std::vector<std::vecto
   b.add<uint64_t>(7, s.objId);
   b.addOffset(8, f8);
   b.addOffset(6, dbg);
+  if (spu) b.addOffset(5, spu);
   b.addOffset(4, nm);
   b.addOffset(0, tev);
   const size_t task = b.end();
@@ -369,6 +385,107 @@ Descriptor buildDescriptor(const DescriptorSpec& s) {
 }
 
 void patchU64(uint8_t* desc, uint32_t pos, uint64_t value) { std::memcpy(desc + pos, &value, 8); }
+
+// ---------------------------------------------------------------- SPU tables
+
+uint32_t spuElemType(uint8_t tag) {
+  // (semantic << 24) | (bytes << 16) | (signedness << 8) | index, as in the toolchain's public
+  // SPU header. Only the types seen in files are mapped; the others are refused upstream.
+  switch (tag) {
+    case 2: return 0x10102;    // s8
+    case 3: return 0x20103;    // s16
+    case 11: return 0x20002;   // f16
+    case 12: return 0x40003;   // f32
+    default: return 0;
+  }
+}
+
+std::vector<uint8_t> buildSpuVariables(const SpuSpec& s) {
+  // Per variable: u32 memory kind (0 = L1M), u64 data pointer (written by the firmware), u32
+  // element type, u64 shape and stride pointers (none: the functions know their shapes), u64
+  // rank; padded to 64 bytes.
+  std::vector<uint8_t> out(s.vars.size() * kSpuVarBytes, 0);
+  for (size_t i = 0; i < s.vars.size(); ++i) {
+    uint8_t* e = out.data() + i * kSpuVarBytes;
+    const uint64_t rank = s.vars[i].rank;
+    std::memcpy(e + 0x10, &s.vars[i].dtype, 4);
+    std::memcpy(e + 0x28, &rank, 8);
+  }
+  return out;
+}
+
+std::vector<uint8_t> buildSpuTable(const SpuSpec& s) {
+  // root = {f0 -> {f0 u32 pid, f2 u64 uid, f3 u64 seconds}, f1 -> [call], f2 -> variables,
+  //         f3 struct {u32 memory entry, u64 offset} of the ELF}
+  // call = {f0 u32 function, f1 -> [u32 argument], f2 -> [{f0 -> sync}] before,
+  //         f3 -> [{f0 -> sync}] after}, sync = {f0 u8 kind, f1 u16, f2 u8, f3 u8}
+  // variables = {f0 struct {u32 memory entry, u64 offset} of the variable table,
+  //              f1 -> [{f0 u64 entry offset, f1 -> [{f0 u8 1 (L1M), f1 u64 field offset 8
+  //              (the data pointer), f2 u64 offset in L1M}]}]}
+  // The sync records are the same for every call in every file seen, except that the vendor
+  // runtime gives the one before each call field 3 when the task carries field 4.
+  auto memRef = [](uint32_t entry) {
+    std::array<uint8_t, 16> r{};
+    std::memcpy(r.data(), &entry, 4);
+    return r;
+  };
+  Builder b;
+  b.start();
+  b.add<uint64_t>(3, s.timeS);
+  b.add<uint64_t>(2, s.uid);
+  b.add<uint32_t>(0, s.pid);
+  const size_t dbg = b.end();
+  std::vector<size_t> calls;
+  for (const SpuCallSpec& c : s.calls) {
+    const size_t args = b.vectorU32(c.args);
+    b.start();
+    b.add<uint16_t>(1, 1);
+    if (s.taskAttr) b.add<uint8_t>(3, 1);
+    b.add<uint8_t>(0, 2);
+    const size_t preSync = b.end();
+    b.start();
+    b.addOffset(0, preSync);
+    const size_t pre = b.vectorOffsets({b.end()});
+    b.start();
+    b.add<uint8_t>(2, 1);
+    b.add<uint8_t>(0, 3);
+    const size_t postSync = b.end();
+    b.start();
+    b.addOffset(0, postSync);
+    const size_t post = b.vectorOffsets({b.end()});
+    b.start();
+    b.addOffset(3, post);
+    b.addOffset(2, pre);
+    b.addOffset(1, args);
+    if (c.function) b.add<uint32_t>(0, c.function);
+    calls.push_back(b.end());
+  }
+  const size_t callVec = b.vectorOffsets(calls);
+  std::vector<size_t> vars;
+  for (size_t i = 0; i < s.vars.size(); ++i) {
+    b.start();
+    if (s.vars[i].l1mOffset) b.add<uint64_t>(2, s.vars[i].l1mOffset);
+    b.add<uint64_t>(1, 8);
+    b.add<uint8_t>(0, 1);
+    const size_t patches = b.vectorOffsets({b.end()});
+    b.start();
+    if (i) b.add<uint64_t>(0, i * kSpuVarBytes);
+    b.addOffset(1, patches);
+    vars.push_back(b.end());
+  }
+  const size_t varVec = b.vectorOffsets(vars);
+  const auto vm = memRef(s.varsMem), cm = memRef(s.codeMem);
+  b.start();
+  b.addOffset(1, varVec);
+  b.addStruct(0, vm.data(), vm.size(), 8);
+  const size_t varTable = b.end();
+  b.start();
+  b.addStruct(3, cm.data(), cm.size(), 8);
+  b.addOffset(2, varTable);
+  b.addOffset(1, callVec);
+  b.addOffset(0, dbg);
+  return b.finish(b.end());
+}
 
 void patchMemEntry(uint8_t* desc, const MemFieldPos& p, uint64_t va, uint64_t dev, uint64_t host) {
   std::memcpy(desc + p.va, &va, 8);

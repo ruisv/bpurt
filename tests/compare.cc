@@ -1147,7 +1147,12 @@ int failMode(const Args& a) {
     check(graphOutputs(g) == want, "and once more");
   }
   model.reset();
-  check(allocatedBytes() == 0 && liveTasks() == 0, "everything released once the model and graphs are gone");
+  // What SPU calls use stays until the process exits (src/spu.cc).
+  const uint64_t kept = hook::spuKeptBytes();
+  check(allocatedBytes() == kept && liveTasks() == 0,
+        kept ? "everything released once the model and graphs are gone, but the " + std::to_string(kept >> 10) +
+                   " KiB kept for SPU calls"
+             : std::string("everything released once the model and graphs are gone"));
 
   // ---- leave a loaded model and a configured graph to the exit handler
   auto* m = new std::shared_ptr<bpurt::Model>(bpurt::Model::open(a.model));   // never deleted

@@ -6,7 +6,9 @@
 //     worked out from many files),
 //   * a string pool and a binary pool that table refers into,
 //   * an embedded "ACU" ELF with the BPU instructions (.text) and the constants (.rodata),
-//   * for most targets an embedded "VPU" ELF with vector-unit code and command tables.
+//   * for most targets an embedded "VPU" ELF with vector-unit code and command tables,
+//   * when a node calls code on the SPU (the RISC-V core inside the BPU, e.g. for Sort and
+//     TopK), an embedded RISC-V ELF with that code.
 // Both outer variants seen so far are read: ET_REL (hbdk linker output) and ET_EXEC (the
 // toolchain's release builds).
 //
@@ -106,6 +108,7 @@ struct BpuTask {
   uint32_t core = 0;
   std::string symbol;         // the function in the ACU .text holding this task's instructions
   bool attrPresent = false;   // the file stores field 4; the descriptor then gets one extra table
+  uint32_t attr = 0;          // its value: 0, or with SPU calls, how many the task makes
   std::vector<RegDemand> regs;
   uint64_t instrFileOffset = 0, instrSize = 0;
 };
@@ -115,6 +118,19 @@ struct NodeVar {
   uint32_t usage = 0;
 };
 
+// A BPU node's call into code on the SPU. The SPU runs a function of the file's SPU ELF on
+// variables in on-chip memory that the node's own instructions fill and read back.
+struct SpuCall {
+  std::string symbol;              // the function
+  int64_t dynIndex = -1;           // its entry in the SPU ELF's .dynsym; -1 when not there
+  std::vector<uint32_t> args;      // the variables it takes, in order
+  std::vector<uint32_t> inputs, outputs;
+  // Fields 4..6 of the record. In every file seen: [12] for a node's first call and [4] for
+  // the later ones, [4], and empty; the vendor runtime puts none of them into what it builds.
+  std::vector<uint32_t> f4, f5, f6;
+  bool unknown = false;
+};
+
 struct Node {
   std::string name;
   uint8_t device = 0;
@@ -122,6 +138,7 @@ struct Node {
   std::vector<NodeVar> vars;
   uint64_t latencyNs = 0;
   std::vector<BpuTask> tasks;        // BPU
+  std::vector<SpuCall> spuCalls;     // BPU: the calls its instructions make into SPU code
   std::string op;                    // CPU: operator signature
   std::vector<uint32_t> params;      // CPU: outputs, then inputs, then attributes
   bool unknown = false;
@@ -166,6 +183,10 @@ class HbmFile {
 
   // The ACU constants and instructions, as file offsets.
   uint64_t rodataFileOffset = 0, rodataSize = 0;
+  // The SPU ELF (section .horizon.spu_elf): where it lies in the file, and its bytes (tens of
+  // KB); empty when there is none.
+  uint64_t spuElfFileOffset = 0, spuElfSize = 0;
+  std::vector<uint8_t> spuElf;
   std::vector<Reloc> relocs;
   std::vector<std::string> unknownFields;   // "Table.fN" for every field this reader skipped
 
