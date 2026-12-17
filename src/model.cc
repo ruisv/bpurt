@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
+#include <map>
+#include <mutex>
 #include <set>
 
 #include "internal.h"
@@ -71,13 +73,52 @@ DType dtypeOf(uint8_t tag) {
 
 // ---------------------------------------------------------------- Buffer
 
+namespace {
+
+// Every live Buffer by the CPU address of its first byte, for Buffer::containing(). Wrapped
+// memory may overlap (two planes of one frame, or the same bytes twice), hence a multimap.
+struct BufferIndex {
+  struct Entry {
+    const Buffer* raw;
+    std::weak_ptr<Buffer> w;
+  };
+  std::mutex mu;
+  std::multimap<uint64_t, Entry> byStart;
+};
+BufferIndex& bufferIndex() {
+  static BufferIndex* i = new BufferIndex;   // never destroyed: buffers may outlive static destruction
+  return *i;
+}
+std::shared_ptr<Buffer> indexed(std::shared_ptr<Buffer> b) {
+  BufferIndex& x = bufferIndex();
+  std::lock_guard<std::mutex> l(x.mu);
+  x.byStart.insert({reinterpret_cast<uint64_t>(b->data()), BufferIndex::Entry{b.get(), b}});
+  return b;
+}
+
+}  // namespace
+
 std::shared_ptr<Buffer> Buffer::create(uint64_t size) {
   std::shared_ptr<Buffer> b(new Buffer);
   b->impl_ = std::make_unique<Impl>();
   b->impl_->mem = devAlloc(size, kMemCacheable, "bpurt_buffer");
-  return b;
+  return indexed(std::move(b));
 }
 
+std::shared_ptr<Buffer> Buffer::containing(const void* p, uint64_t* offset) {
+  const uint64_t a = reinterpret_cast<uint64_t>(p);
+  BufferIndex& x = bufferIndex();
+  std::lock_guard<std::mutex> l(x.mu);
+  for (auto it = x.byStart.upper_bound(a); it != x.byStart.begin();) {
+    --it;
+    if (a - it->first >= it->second.raw->size()) continue;   // starts below p but ends before it
+    std::shared_ptr<Buffer> b = it->second.w.lock();
+    if (!b) continue;                                        // being destroyed
+    if (offset) *offset = a - it->first;
+    return b;
+  }
+  return nullptr;
+}
 std::shared_ptr<Buffer> Buffer::wrap(ExternalMemory e) {
   if (!e.data || !e.size) throw Error("Buffer::wrap: no memory given");
   if (!e.clean != !e.invalidate) throw Error("Buffer::wrap: give both cache functions or neither");
@@ -86,9 +127,19 @@ std::shared_ptr<Buffer> Buffer::wrap(ExternalMemory e) {
   b->impl_->mem = devMapExternal(reinterpret_cast<uint64_t>(e.data), e.size);
   b->impl_->external = true;
   b->impl_->ext = std::move(e);
-  return b;
+  return indexed(std::move(b));
 }
-Buffer::~Buffer() = default;
+Buffer::~Buffer() {
+  if (!impl_) return;
+  BufferIndex& x = bufferIndex();
+  std::lock_guard<std::mutex> l(x.mu);
+  auto range = x.byStart.equal_range(reinterpret_cast<uint64_t>(data()));
+  for (auto it = range.first; it != range.second; ++it)
+    if (it->second.raw == this) {
+      x.byStart.erase(it);
+      break;
+    }
+}
 void* Buffer::data() const { return reinterpret_cast<void*>(impl_->mem.va); }
 uint64_t Buffer::size() const { return impl_->mem.size; }
 uint64_t Buffer::deviceAddress() const { return impl_->mem.dev; }

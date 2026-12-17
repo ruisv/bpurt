@@ -78,6 +78,7 @@ boxes = g.output(0)                # 直接读输出视图
 ```
 
 - `g.input(i)` / `g.output(i)` 是直接指向 BPU 内存的 numpy 视图，按张量自己的行距排布。
+- `bpurt.empty(shape, dtype)` 在 BPU 内存里建 numpy 数组，`bpurt.empty_for(g.inputs[i])` 按某个张量的布局（含行填充）建。numpy、OpenCV（`cv2.resize(src, size, dst=a)`）可以原地写它，`g.bind_input(i, a)` 不拷贝地交给图；运行时才给行距的图像输入，行距从数组里取。
 - `bpurt.Stream`、`bpurt.Event`、`bpurt.bpu_memory()`、`bpurt.trace_start()` 与 C++ 的对应。
 - 等待 BPU 的调用会释放 GIL。
 
@@ -103,6 +104,27 @@ s.synchronize();                // 等待；有失败就抛出
 - 同一个流里的工作按顺序执行。不同流之间并发，用事件来排先后和计时。
 - 失败会粘住：之后的工作跳过，记录的事件标为失败，`synchronize()` 抛出一次后流恢复可用。
 - 规则见 `include/bpurt/stream.h`。
+
+### 与 OpenCV 共用内存
+
+BPU 内存是 CPU 映射着的普通内存，`cv::Mat` 可以直接放在里面：OpenCV 原地写像素，图读同一块内存，中间没有拷贝（`include/bpurt/opencv.h`，只有头文件，bpurt 本身不链接 OpenCV）。
+
+```cpp
+#include <opencv2/imgproc.hpp>
+#include <bpurt/opencv.h>
+
+cv::Mat y = bpurt::cv::matFor(g.input(0));    // 按输入张量的布局，含行填充
+cv::Mat uv = bpurt::cv::matFor(g.input(1));
+i420.rowRange(0, h).copyTo(y);                // OpenCV 直接写 BPU 内存
+cv::merge(std::vector<cv::Mat>{u, v}, uv);
+bpurt::cv::bindInput(g, 0, y);                // 图读这些字节；行距运行时给的输入，从 Mat 的 step 取
+bpurt::cv::bindInput(g, 1, uv);
+g.run(o);                                     // o.clean_inputs = true：先把 CPU 缓存写回
+```
+
+- `bpurt::cv::allocator()` 是一个 `cv::MatAllocator`，用它创建的 Mat 都在 BPU 内存里；`cv::Mat::setDefaultAllocator(bpurt::cv::allocator())` 后，OpenCV 新建的 Mat（比如 `cv::resize` 的输出）也都在。
+- `bpurt::cv::bufferOf(m)` 找到 Mat（包括 ROI）所在的 Buffer 和偏移；底下是 `Buffer::containing(p)`，任何指向 bpurt 缓冲的 CPU 地址都能找回它的 Buffer。
+- 唯一要管的是 CPU 缓存：CPU 写完、BPU 读之前 `clean`，BPU 写完、CPU 读之前 `invalidate`（`run()` 按 `RunOptions` 替绑在图上的张量做这两件事）。
 
 ### 多核（S600）
 
@@ -159,6 +181,7 @@ bputop --json     # 机器可读
 | `bpurt_kernels_vs_stock` | CPU 核与厂商的核直接对比（需要厂商 kernel 头文件） |
 | `bpurt_desc_dump` | 不运行，只输出生成的任务描述符 |
 | `bpurt_reset_test` | 故意超时让一次运行失败，`reset()` 后输出与之前逐位相同，内存不变 |
+| `bpurt_opencv_test` | BPU 内存里的 `cv::Mat`：分配、ROI、OpenCV 原地写入后绑给图，与拷贝像素的结果逐位相同 |
 | `tests/test_python.py` | Python 包。设了 `BPURT_REF_PYTHON`（带厂商 `hbm_runtime` 的 Python）时，逐元素与 libdnn 对比 |
 
 ## 许可

@@ -131,6 +131,11 @@ class Buffer {
   /// of one allocation (the luma and chroma planes of a frame). Throws Error if the driver
   /// cannot map it.
   static std::shared_ptr<Buffer> wrap(ExternalMemory memory);
+  /// The live Buffer (made by create() or wrap() in this process) whose memory holds CPU
+  /// address `p`, and p's offset in it; nullptr when none does. Memory handed around as a
+  /// plain pointer — a numpy array, a cv::Mat (bpurt/opencv.h) — can be bound to a graph
+  /// this way without a copy.
+  static std::shared_ptr<Buffer> containing(const void* p, uint64_t* offset = nullptr);
   ~Buffer();
   Buffer(const Buffer&) = delete;
   Buffer& operator=(const Buffer&) = delete;

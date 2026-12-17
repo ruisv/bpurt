@@ -257,6 +257,17 @@ NB_MODULE(_bpurt, m) {
       .def_static("create", &Buffer::create, "size"_a, "BPU memory, zero-filled and cache-clean")
       .def_prop_ro("size", &Buffer::size)
       .def_prop_ro("device_address", &Buffer::deviceAddress)
+      .def_prop_ro("address", [](const Buffer& b) { return reinterpret_cast<uintptr_t>(b.data()); },
+                   "the CPU address of its first byte")
+      .def_static(
+          "containing",
+          [](uintptr_t address) -> nb::object {
+            uint64_t off = 0;
+            auto b = Buffer::containing(reinterpret_cast<const void*>(address), &off);
+            if (!b) return nb::none();
+            return nb::make_tuple(b, off);
+          },
+          "address"_a, "(buffer, offset) of the live Buffer holding this CPU address, or None")
       .def("clean", &Buffer::clean, "offset"_a = 0, "length"_a = UINT64_MAX, "write CPU caches back (after the CPU wrote)")
       .def("invalidate", &Buffer::invalidate, "offset"_a = 0, "length"_a = UINT64_MAX,
            "drop CPU cache lines (after the BPU wrote)")

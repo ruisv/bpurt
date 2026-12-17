@@ -78,6 +78,7 @@ boxes = g.output(0)                # and read the output view
 ```
 
 - `g.input(i)` / `g.output(i)` are numpy views straight onto BPU memory, laid out with the tensor's own strides.
+- `bpurt.empty(shape, dtype)` makes a numpy array in BPU memory, `bpurt.empty_for(g.inputs[i])` one laid out as a given tensor (row padding included). numpy and OpenCV (`cv2.resize(src, size, dst=a)`) write it in place, and `g.bind_input(i, a)` hands it to the graph without a copy; for image inputs whose strides are given at run time, they are taken from the array.
 - `bpurt.Stream`, `bpurt.Event`, `bpurt.bpu_memory()` and `bpurt.trace_start()` match their C++ counterparts.
 - Calls that wait for the BPU release the GIL.
 
@@ -103,6 +104,27 @@ s.synchronize();                // waits; throws if anything failed
 - Work on one stream runs in order. Different streams run concurrently; events order and time work across them.
 - Failures are sticky: later work is skipped, events recorded are marked failed, and `synchronize()` throws once, after which the stream is usable again.
 - The rules are in `include/bpurt/stream.h`.
+
+### Sharing memory with OpenCV
+
+BPU memory is ordinary memory the CPU maps, so a `cv::Mat` can live in it: OpenCV writes the pixels in place and the graph reads the same bytes, with no copy in between (`include/bpurt/opencv.h`, header-only; bpurt itself does not link OpenCV).
+
+```cpp
+#include <opencv2/imgproc.hpp>
+#include <bpurt/opencv.h>
+
+cv::Mat y = bpurt::cv::matFor(g.input(0));    // laid out as the input tensor, row padding included
+cv::Mat uv = bpurt::cv::matFor(g.input(1));
+i420.rowRange(0, h).copyTo(y);                // OpenCV writes BPU memory directly
+cv::merge(std::vector<cv::Mat>{u, v}, uv);
+bpurt::cv::bindInput(g, 0, y);                // the graph reads those bytes; strides given at run time come from the Mat's step
+bpurt::cv::bindInput(g, 1, uv);
+g.run(o);                                     // o.clean_inputs = true: write the CPU caches back first
+```
+
+- `bpurt::cv::allocator()` is a `cv::MatAllocator` whose Mats all live in BPU memory; after `cv::Mat::setDefaultAllocator(bpurt::cv::allocator())`, so do the Mats OpenCV makes (e.g. `cv::resize`'s output).
+- `bpurt::cv::bufferOf(m)` finds the Buffer and offset of a Mat (ROIs included); underneath is `Buffer::containing(p)`, which finds the Buffer of any CPU address inside one.
+- The one thing to mind is the CPU cache: `clean` after the CPU wrote and before the BPU reads, `invalidate` after the BPU wrote and before the CPU reads (`run()` does both for the tensors bound to the graph, as `RunOptions` says).
 
 ### Several cores (S600)
 
@@ -159,6 +181,7 @@ bputop --json     # machine-readable
 | `bpurt_kernels_vs_stock` | the CPU kernels against the vendor's, called directly (needs the vendor's kernel headers) |
 | `bpurt_desc_dump` | writes the task descriptors built for a graph, without running it |
 | `bpurt_reset_test` | a run made to fail with a timeout; after `reset()` the outputs are bit-identical to before and memory is unchanged |
+| `bpurt_opencv_test` | `cv::Mat` in BPU memory: allocation, ROIs, pixels written in place by OpenCV and bound to a graph, bit-identical to copied pixels |
 | `tests/test_python.py` | the Python package; with `BPURT_REF_PYTHON` (a Python that has the vendor's `hbm_runtime`), every output element against libdnn |
 
 ## License

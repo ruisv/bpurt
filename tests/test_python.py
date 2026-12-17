@@ -232,3 +232,69 @@ def test_image_strides(path):
     for pad in (1, 3):
         for a, b in zip(tight, run(pad)):
             assert np.array_equal(a.view(np.uint8), b.view(np.uint8)), f"padded by {pad} x alignment"
+
+
+# ---------------------------------------------------------------- arrays in BPU memory
+
+
+def test_empty_is_bpu_memory():
+    a = bpurt.empty((480, 640, 3), np.uint8)
+    b, off = bpurt.buffer_of(a)
+    assert off == 0 and b.size >= a.nbytes and a.shape == (480, 640, 3)
+    roi = a[20:70, 10:110]
+    b2, off2 = bpurt.buffer_of(roi)
+    assert b2.address == b.address and off2 == 20 * a.strides[0] + 10 * a.strides[1]
+    with pytest.raises(ValueError):
+        bpurt.buffer_of(np.zeros(16, np.uint8))
+    a[:] = 7
+    bpurt.clean(a)
+    bpurt.invalidate(roi)
+    assert int(roi.sum()) == 7 * roi.size
+
+
+@needs_models
+@pytest.mark.parametrize("path", MODELS)
+def test_bind_arrays(path):
+    """Inputs given as arrays in BPU memory (empty_for, or empty for image planes, whose
+    strides are taken from the array) give the outputs that copying into the graph's own
+    inputs gives; an array in ordinary memory, or of another layout, is refused."""
+    m = bpurt.Model.open(path)
+    own = bpurt.Graph(m, scratch=bpurt.Scratch.create())
+    ref = bpurt.Graph(m)
+    rng = np.random.default_rng(5)
+    data = []
+    for i, t in enumerate(ref.inputs):
+        v = ref.input(i)
+        x = (rng.integers(0, 64, v.shape).astype(v.dtype) if v.dtype.kind in "iub"
+             else rng.uniform(-1, 1, v.shape).astype(v.dtype))
+        np.copyto(v, x)
+        data.append(x)
+    ref.run()
+    want = [ref.output(k).copy() for k in range(len(ref.outputs))]
+
+    for i, t in enumerate(own.inputs):
+        if any(s < 0 for s in t.strides):   # an image plane: a wider frame, the plane a view into it
+            n, h, w, c = t.dims
+            frame = bpurt.empty((h, w + 64, c), data[i].dtype)
+            a = frame[:, :w, :]
+            a[...] = data[i].reshape(h, w, c)
+        else:
+            a = bpurt.empty_for(t)
+            a[...] = data[i]
+        own.bind_input(i, a)
+    own.run(clean_inputs=True)
+    for k, w_ in enumerate(want):
+        assert np.array_equal(own.output(k).view(np.uint8), w_.view(np.uint8)), f"output {k}"
+
+    with pytest.raises(ValueError):
+        own.bind_input(0, np.zeros(own.inputs[0].dims, data[0].dtype))
+
+
+def test_opencv_writes_in_place():
+    cv2 = pytest.importorskip("cv2")
+    src = np.random.default_rng(1).integers(0, 256, (240, 320, 3), dtype=np.uint8)
+    dst = bpurt.empty((480, 640, 3), np.uint8)
+    out = cv2.resize(src, (640, 480), dst=dst)
+    assert out.__array_interface__["data"][0] == dst.__array_interface__["data"][0]   # written in place
+    assert np.array_equal(dst, cv2.resize(src, (640, 480)))
+    bpurt.buffer_of(out)

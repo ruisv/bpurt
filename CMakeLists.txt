@@ -91,6 +91,22 @@ if(BPURT_BUILD_TESTS)
   # a graph taken back into use after a run failed on the BPU (tests/reset_test.cc)
   add_executable(bpurt_reset_test tests/reset_test.cc)
   target_link_libraries(bpurt_reset_test PRIVATE bpurt)
+  # cv::Mat in BPU memory (tests/opencv_test.cc), where OpenCV is found (e.g. a conda env)
+  if(DEFINED ENV{CONDA_PREFIX})
+    list(APPEND CMAKE_PREFIX_PATH "$ENV{CONDA_PREFIX}")
+  endif()
+  find_package(OpenCV CONFIG QUIET COMPONENTS core imgproc)
+  if(OpenCV_FOUND)
+    add_executable(bpurt_opencv_test tests/opencv_test.cc)
+    target_link_libraries(bpurt_opencv_test PRIVATE bpurt opencv_core opencv_imgproc)
+    # An OpenCV built with a newer compiler than the board's needs the libstdc++ beside it: put
+    # that directory on the run path, as DT_RPATH so that OpenCV's own dependencies use it too.
+    get_filename_component(BPURT_OPENCV_LIB "${OpenCV_DIR}/../.." ABSOLUTE)
+    target_link_directories(bpurt_opencv_test PRIVATE "${BPURT_OPENCV_LIB}")
+    # This build's libbpurt first: that directory may hold an installed one too.
+    target_link_options(bpurt_opencv_test PRIVATE "-Wl,--disable-new-dtags" "-Wl,-rpath,$<TARGET_FILE_DIR:bpurt>"
+                        "-Wl,-rpath,${BPURT_OPENCV_LIB}")
+  endif()
 
   # against the vendor runtime: bit-exactness, timing, soak, priority (tests/compare.cc)
   find_package(Hobot QUIET)
