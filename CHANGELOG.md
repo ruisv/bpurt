@@ -1,0 +1,186 @@
+# Changelog
+
+**English** | [简体中文](CHANGELOG.zh.md)
+
+All notable changes to bpurt are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html). While the major version is 0, a minor
+version may change the ABI: the library's soname carries major and minor (`libbpurt.so.0.2`).
+
+<!-- This file is published as it is: write it at a publishable register. No local filesystem
+     paths, machine names or customer references, and no links to documents that are not
+     published alongside it. The Chinese changelog (CHANGELOG.zh.md) follows this one version for
+     version and entry for entry. -->
+
+## [Unreleased]
+
+## [0.2.0] — 2026-12-17
+
+Every file the vendor runtime runs on an RDK S100P now runs on bpurt, bit for bit; only nash-p
+files, which need an S600, are refused there.
+
+### Added
+- **CPU kernels for LayerNorm, Linear and block-quantized MatMul.** The vendor runtime runs these
+  operators on scalar reference kernels; bpurt now has its own, each giving the vendor's results
+  bit for bit. The formulas were found by calling the vendor's kernels on inputs built to tell the
+  candidates apart (ties, rounding, saturation, overflow, NaN).
+  - `native::LayerNorm` and `LayerNormNoAffine`, f32 and f16, over any set of axes.
+  - `native::Linear`, f32 and f16. In f16 each step is computed in float and rounded to f16, as
+    the vendor's kernel does, rather than as one fused f16 operation.
+  - `quant::BlockQuantize` (one block per row) and `native::BlockQuantizedTransRhsMatmul`, the
+    latter on int8 dot products.
+  - `native::Cast` from s64 to s16, and CPU nodes with more than one output.
+  - `native::MatMul` also takes 2-D operands, leading dimensions folded into one batch, and a
+    batch broadcast.
+
+  Kernel by kernel, the new ones are 6–16x faster than the vendor's. On an S100P, end to end and
+  bit-identical to libdnn:
+
+  | model | libdnn | bpurt |
+  |---|---|---|
+  | an OSNet with InstanceNorm | 80.9 ms | **8.4 ms** |
+  | a ResNet-18 classifier | 0.93 ms | **0.85 ms** |
+  | a block-quantized linear benchmark | 13.1 s | **0.92 s** |
+
+  `bpurt_kernels_vs_stock` (needs the vendor's kernel headers, `-DBPURT_HBTL_INCLUDE_DIR`) repeats
+  the comparison on the board, kernel against kernel. The 77-file regression stays bit-identical.
+- **`GraphOptions::matmul`** chooses how f32 `native::MatMul` nodes are computed:
+  `MatMulKernel::Stock`, the default, is bit-identical to the vendor's kernel; `MatMulKernel::Fused`
+  is the faster one with fused multiply-adds, the kernel of BLLM's CPU plugin for the vendor
+  runtime. Python: `Graph(matmul="stock" | "fused")`.
+- **SPU calls: BPU nodes that run code on the BPU's RISC-V core.** The compiler puts Sort and TopK
+  on the SPU, the RISC-V core inside the BPU, as one shared object per file that the node's own
+  instructions call. The BPU firmware loads and links that code itself; bpurt hands it a copy of
+  the code and the two tables it needs (the calls' variables and the calls themselves). Accepted is
+  only what was seen — nash-m files, one task per node, arguments with static shapes of type s8,
+  s16, f16 or f32 — and anything else is refused with the reason. Checked against the vendor
+  runtime: the descriptors and tables it built for 21 nodes (17 with SPU calls: twelve small TopK /
+  Sort models from two toolchain releases, four detection models with a 900-of-4096 TopK, one
+  vision tower with two Sorts) come out byte for byte. On an S100P, bit-identical to libdnn:
+  - four detection models with an SPU TopK: 27.2 / 47.1 / 26.3 / 63.5 ms on libdnn,
+    27.2 / 47.0 / 26.2 / 51.0 ms on bpurt; 50-run soaks unchanged, memory steady;
+  - five SigLIP variants with an SPU Sort and CPU LayerNorm / Linear / Cast: 2.3–2.4x faster
+    (29.6 → 12.3 ms, 70.9 → 31.1 ms), and 15x where f16 Linear runs on the CPU (52.6 → 3.5 s).
+
+  The firmware keeps state about the code it has linked, and within one process a model loaded,
+  run, released and loaded again hung the BPU on its next run. The copy of the SPU code and its
+  tables are therefore made once per process and content, shared by models and graphs with the
+  same bytes, and kept until exit. Across processes there is no such problem: with another process
+  keeping the BPU busy, 24 processes ran SPU models one after another under bpurt (and 8 under the
+  vendor runtime), every output identical and every wait returning.
+- **`Graph::reset()` and `Graph::broken()`.** A run that failed on the BPU (a timeout, say) cancels
+  its tasks and leaves the graph broken; until now the only way on was to build the graph again.
+  `reset()` frees the cancelled tasks, and the next run allocates and configures new ones from the
+  same descriptors. Buffers and bindings stay. Python: `Graph.reset()`, `Graph.broken`.
+  `bpurt_reset_test` makes a run fail with a 1 ms timeout, checks that the graph is broken and
+  refuses to run, resets it and checks that the next run gives the earlier outputs bit for bit, ten
+  times over: on an S100P (a PointPillars backbone) all held, with the BPU memory bpurt holds
+  unchanged.
+- **`cv::Mat` and numpy arrays in BPU memory, bound to graphs without a copy.**
+  - `Buffer::containing(p)`: the live Buffer whose memory holds CPU address `p`, and the offset in
+    it, so memory passed around as a plain pointer can be bound to a graph.
+  - `include/bpurt/opencv.h` (header-only; bpurt does not link OpenCV; OpenCV 4 and 5): a
+    `cv::MatAllocator` whose Mats live in BPU memory, which can be made OpenCV's default; `mat()`,
+    and `matFor(TensorInfo)` for a Mat laid out as a graph's image tensor; `bufferOf()` for any Mat
+    in BPU memory, ROIs included; `bindInput()` / `bindOutput()`, which set strides given at run
+    time from the Mat's step; `clean()` / `invalidate()`.
+  - Python: `bpurt.empty()`, `empty_for(tensor)`, `buffer_of()`, `clean()`, `invalidate()`; and
+    `Graph.bind_input` / `bind_output` take numpy arrays in BPU memory (strides given at run time
+    from the array). `cv2` writes such arrays in place (`dst=`).
+
+  On an S100P an NV12 frame converted by OpenCV straight into Mats bound to a YOLO graph gives the
+  outputs that copying the same pixels into the graph's own inputs gives, bit for bit, also with
+  the Y plane a ROI of a wider frame (`bpurt_opencv_test`); with OpenCV 4 on an S600 as well.
+- **`GraphOptions::core = kAnyCore`: each run of a one-core graph picks the least busy core.** The
+  graph keeps a descriptor and a task for every core, and each run goes to the core with the fewest
+  runs of this process in flight (ties taken in turn). Several such graphs, each with its own
+  Scratch, run from threads or streams spread themselves over the cores. `RunStats::core` records
+  where a run went. Python: `Graph(core=bpurt.ANY_CORE)` and `last_run["core"]`.
+  `bpurt-run perf --cores K --any` measures it. On an S600 (yolo11n, yolov5x; 8 graphs × 40 runs,
+  `bpurt_anycore_test`) each core took exactly a quarter of the runs, every output bit-identical,
+  and the throughput equals hand-placed graphs (yolov5x on 4 cores: 473 vs 474 runs/s). On a board
+  with one core, `kAnyCore` is core 0.
+- **`BPURT_REFUSE=a.hbm:b.hbm`** refuses the files listed (by real path) like any other, with the
+  reason "listed in BPURT_REFUSE". Programs built on bpurt that take another way for a file bpurt
+  cannot run (BCDL and BLLM fall back to the vendor runtime) can test that way with any model.
+- `bpurt_desc_dump` writes and compares the SPU tables of nodes that call SPU code too.
+
+### Changed
+- **The default f32 MatMul is the vendor's own, bit for bit.** In 0.1, `native::MatMul` ran on
+  fused multiply-adds (the kernel of BLLM's CPU plugin), which is not bit-identical to libdnn's
+  kernel. That kernel is now `MatMulKernel::Fused`, to be asked for; a program that wants 0.1's
+  results sets it.
+- **ABI:** `GraphOptions` gained a member (`matmul`), so code built against 0.1 must be rebuilt;
+  the library's soname moves to `libbpurt.so.0.2`.
+- `bpurt_desc_dump` no longer compares the 4 bytes between a descriptor's crc and its total size:
+  they are padding the vendor runtime does not write.
+
+### Fixed
+- The build tree's Python package (`build/python/bpurt`) follows edits to `bpurt/__init__.py`; it
+  was copied only when the extension module was relinked.
+
+## [0.1.0] — 2026-12-16
+
+The first version: the BPU graph runtime as a library of its own, so that BLLM, BCDL and other
+programs share one copy per process.
+
+### Added
+- **The runtime** (`include/bpurt/runtime.h`), over libbpu alone — no libdnn, libhbrt4 or libhbtl;
+  it can share a process with libdnn.
+  - Reads `.hbm` files itself (graphs, tensors, nodes, memory spaces, relocations) and copies a file
+    into BPU memory once, its graphs sharing the weights; a file over `LoadOptions::one_block_max`
+    is loaded as two blocks, its constants and the rest.
+  - Builds one libbpu task descriptor per BPU node at load time, then only resubmits it.
+  - Runs the CPU nodes between BPU segments on its own kernels, each bit-identical to the vendor's:
+    quantize / dequantize, Cast, ReduceSum, Softmax, Resize2dBilinearNHWC, Greater, ScatterND,
+    GatherND and views over the same bytes; f32 rank-3 MatMul with fused multiply-adds (the kernel of
+    BLLM's CPU plugin). Anything else is refused at load, with the reason.
+  - `Model`, `Graph` (`run()`, or `submit()` / `wait()`), `Buffer` (`create()`, and `wrap()` for
+    memory from the vendor's hb_mem allocators), `Scratch`; image inputs whose row strides are
+    given at run time (`setInputStrides()`); the scales of quantised tensors from the vendor's LLM
+    toolchain; task priorities; `allocatedBytes()` and `shutdown()`.
+  - A shared library on purpose: a process holds one copy, which owns the BPU core handle, the
+    record of every BPU allocation (released at exit) and the turn-taking between multi-core graphs.
+- **Streams and events** (`include/bpurt/stream.h`): an in-order queue per stream, emptied by the
+  stream's own thread — graph launches with their buffers, host functions, event records and
+  waits. Failures are sticky and travel through events; `synchronize()` reports one once.
+  `RunOptions::clean_inputs` writes the inputs back before a run. `device()`: the board, its BPU
+  cores and the code bpurt runs on it.
+- **Several cores**: `GraphOptions::core` puts a graph compiled for one core on another core of a
+  board that has several (the S600); for core 2 the descriptor is byte-identical to the one the
+  vendor runtime builds. One graph per core, each on its own stream, scales on the S600: 32 frames
+  of yolov5x 263.8 ms on one core, 133.1 ms on two, 68.8 ms on four.
+- **`RunOptions::timeout_ms`** bounds each BPU segment of one run (0 keeps the graph's
+  `GraphOptions::timeout_ms`), for callers whose API takes a timeout per call.
+- **`Model::describe()`** applies the board checks loading applies, so a file the board cannot run
+  says so before it is loaded. **`Model::fileDescription()`**: the file's own description — what
+  the vendor runtime's `hbDNNGetHBMDesc` returns, the configuration its LLM toolchain embeds in a
+  language model — read without loading the file; bytes as libdnn gives them (checked on four
+  files, two of them without one).
+- **`version()`** and the generated **`bpurt/version.h`** (`BPURT_VERSION` and its parts): the
+  version loaded and the version compiled against.
+- **Timeline**: `BPURT_TRACE=<file.json>` (or `traceStart()` / `traceStop()`) records, in the Chrome
+  trace event format for Perfetto, every graph run, every BPU node on a track per core, every run of
+  CPU nodes named by its operators, and stream host functions and waits. Off, it costs one relaxed
+  atomic load per step.
+- **The Python package** (`import bpurt`): `Model`, `Graph`, `Buffer`, `Scratch`, `Stream`, `Event`
+  and the status and trace functions. Inputs and outputs are numpy views straight onto BPU memory,
+  with the tensor's own strides, kept alive by the buffer they view; `Graph.__call__` copies inputs
+  in and outputs out. Calls that wait for the BPU release the GIL; Python callables queued on a
+  stream run with the GIL held, and a Python exception becomes the stream's failure.
+  `bpurt.__version__`, `Graph.run(timeout_ms=...)`, `Model.file_description()`.
+- **BPU memory and load** (`include/bpurt/status.h`): `bpuMemory()`, `bpuMemoryOf()` and
+  `bpuStatus()` read /proc and sysfs only. **`bputop`**, a BPU monitor built on them, needs no hobot
+  library.
+- **`bpurt-run`** describes a model (inputs, outputs, CPU operators, whether it runs here) or times
+  it on random inputs: latency, and throughput with one copy per core under `--cores`. Installed, it
+  finds `libbpurt` beside it (`$ORIGIN/../lib`), also in a conda environment.
+- **Tests on the board**: `bpurt_compare` (every output against libdnn, byte for byte; timing,
+  soak, priority and failure paths) and `tests/board_test.sh` over a set of models;
+  `bpurt_stream_test`; `bpurt_desc_dump`; `tests/test_python.py`, which with `BPURT_REF_PYTHON`
+  compares every output element with the vendor's Python runtime.
+- **Packaging**: `find_package(bpurt)` (target `bpurt::bpurt`) and a pkg-config file.
+
+[Unreleased]: https://github.com/ruisv/bpurt/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/ruisv/bpurt/compare/ecc3a8cb9dfc776bd1b37b75f0dcc36258b8320d...v0.2.0
+[0.1.0]: https://github.com/ruisv/bpurt/tree/ecc3a8cb9dfc776bd1b37b75f0dcc36258b8320d

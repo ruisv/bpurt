@@ -1,0 +1,151 @@
+# 更新日志
+
+[English](CHANGELOG.md) | **简体中文**
+
+bpurt 的所有重要变更都记录在这里。格式遵循
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/)，版本号遵循
+[语义化版本](https://semver.org/spec/v2.0.0.html)。主版本号为 0 期间，次版本号的变化可能改变 ABI：
+库的 soname 带主、次版本号（`libbpurt.so.0.2`）。
+
+<!-- 本文件原样发布：写的时候就要达到可公开发布的标准。不得出现本地文件系统路径、机器名、客户信息，
+     也不得链接不随它一起发布的文档。中文版与英文版（CHANGELOG.md）逐版本、逐条目对应。 -->
+
+## [Unreleased]
+
+## [0.2.0] — 2026-12-17
+
+RDK S100P 上厂商运行时能跑的文件，现在 bpurt 都能跑，而且逐位相同；在那块板子上被拒绝的只剩 nash-p
+文件，它们要 S600。
+
+### 新增
+- **LayerNorm、Linear 和分块量化 MatMul 的 CPU 核。** 厂商运行时用标量参考实现跑这些算子；bpurt 现在有
+  自己的，每个都与厂商的结果逐位相同。公式是对厂商的核喂专门构造、能区分各种候选的输入（舍入的中点、
+  饱和、溢出、NaN）一个个找出来的。
+  - `native::LayerNorm` 和 `LayerNormNoAffine`，f32 和 f16，任意归约轴。
+  - `native::Linear`，f32 和 f16。f16 下每一步都在 float 里算、再舍入成 f16，与厂商的核一样，而不是一次
+    融合的 f16 运算。
+  - `quant::BlockQuantize`（一行一块）和 `native::BlockQuantizedTransRhsMatmul`，后者用 int8 点积。
+  - `native::Cast` 从 s64 到 s16，以及有多个输出的 CPU 节点。
+  - `native::MatMul` 也接受二维操作数、把前导维折成一个 batch，以及 batch 广播。
+
+  逐个核比，新的比厂商的快 6–16 倍。S100P 上整模型端到端，与 libdnn 逐位相同：
+
+  | 模型 | libdnn | bpurt |
+  |---|---|---|
+  | 带 InstanceNorm 的 OSNet | 80.9 ms | **8.4 ms** |
+  | ResNet-18 分类 | 0.93 ms | **0.85 ms** |
+  | 分块量化 Linear 基准 | 13.1 s | **0.92 s** |
+
+  `bpurt_kernels_vs_stock`（需要厂商的 CPU 核头文件，`-DBPURT_HBTL_INCLUDE_DIR`）在板上逐个核重做这个
+  比较。77 个文件的回归集仍然逐位相同。
+- **`GraphOptions::matmul`** 选择 f32 `native::MatMul` 节点的算法：`MatMulKernel::Stock`（默认）与厂商的核
+  逐位相同；`MatMulKernel::Fused` 是用乘加融合、更快的那个，即 BLLM 给厂商运行时的 CPU 插件所用的核。
+  Python：`Graph(matmul="stock" | "fused")`。
+- **SPU 调用：在 BPU 的 RISC-V 核上运行代码的 BPU 节点。** 编译器把 Sort 和 TopK 放在 SPU（BPU 里的
+  RISC-V 核）上，每个文件编成一个共享对象，由节点自己的指令调用。这段代码由 BPU 固件自己装载和链接；bpurt
+  给它备好代码的拷贝和它需要的两张表（调用的变量表和调用表）。只接受见过的情形 —— nash-m 文件、每个节点
+  一个任务、参数是静态形状的 s8、s16、f16 或 f32 —— 其余的拒绝并说明原因。与厂商运行时对照：它为 21 个
+  节点生成的描述符和表（其中 17 个有 SPU 调用：来自两个工具链版本的 12 个小 TopK / Sort 模型、4 个带
+  4096 选 900 TopK 的检测模型、1 个带两个 Sort 的视觉塔）bpurt 生成的逐字节相同。S100P 上与 libdnn 逐位
+  相同：
+  - 4 个带 SPU TopK 的检测模型：libdnn 27.2 / 47.1 / 26.3 / 63.5 ms，bpurt 27.2 / 47.0 / 26.2 / 51.0 ms；
+    连续 50 次运行结果不变，内存稳定；
+  - 5 个带 SPU Sort、CPU 上有 LayerNorm / Linear / Cast 的 SigLIP 变体：快 2.3–2.4 倍（29.6 → 12.3 ms，
+    70.9 → 31.1 ms）；f16 Linear 在 CPU 上的快 15 倍（52.6 → 3.5 s）。
+
+  固件会记住它链接过的代码的状态：在同一个进程里，一个模型加载、运行、释放后再加载，下一次运行时 BPU 会
+  卡住。所以 SPU 代码的拷贝和它的表每个进程按内容只建一次，字节相同的模型和图共用，一直保留到进程退出。
+  跨进程没有这个问题：在另一个进程一直让 BPU 忙着的情况下，24 个进程先后用 bpurt 跑 SPU 模型（另有 8 个用
+  厂商运行时），每个输出都相同，每次等待都返回了。
+- **`Graph::reset()` 和 `Graph::broken()`。** 一次运行在 BPU 上失败（比如超时）会取消它的任务，让图变成
+  broken；以前唯一的办法是重建图。`reset()` 释放被取消的任务，下一次运行用同样的描述符分配、配置新任务。
+  缓冲和绑定都保留。Python：`Graph.reset()`、`Graph.broken`。`bpurt_reset_test` 用 1 ms 超时让一次运行
+  失败，检查图变成 broken 并拒绝运行，reset 后检查下一次运行与之前的输出逐位相同，如此十次：在 S100P 上
+  （一个 PointPillars 骨干网络）全部成立，bpurt 持有的 BPU 内存不变。
+- **BPU 内存里的 `cv::Mat` 和 numpy 数组，不拷贝地绑给图。**
+  - `Buffer::containing(p)`：内存包含 CPU 地址 `p` 的那个活着的 Buffer，以及 `p` 在其中的偏移，这样以
+    普通指针传来传去的内存也能绑给图。
+  - `include/bpurt/opencv.h`（只有头文件；bpurt 不链接 OpenCV；OpenCV 4 和 5 都行）：Mat 都在 BPU 内存里
+    的 `cv::MatAllocator`，可以设成 OpenCV 的默认分配器；`mat()`，以及按图的图像张量布局建 Mat 的
+    `matFor(TensorInfo)`；对 BPU 内存里任何 Mat（包括 ROI）都能用的 `bufferOf()`；`bindInput()` /
+    `bindOutput()`，运行时给的行距从 Mat 的 step 取；`clean()` / `invalidate()`。
+  - Python：`bpurt.empty()`、`empty_for(tensor)`、`buffer_of()`、`clean()`、`invalidate()`；
+    `Graph.bind_input` / `bind_output` 接受 BPU 内存里的 numpy 数组（运行时给的行距从数组里取）。`cv2`
+    可以原地写这样的数组（`dst=`）。
+
+  在 S100P 上，OpenCV 直接把一帧 NV12 转换进绑在 YOLO 图上的 Mat，输出与把同样的像素拷进图自己的输入
+  逐位相同；Y 平面是更宽的帧里的一个 ROI 时也一样（`bpurt_opencv_test`）；在 S600 上用 OpenCV 4 也一样。
+- **`GraphOptions::core = kAnyCore`：单核图的每次运行挑最闲的核。** 图为每个核各备一个描述符和一个任务，
+  每次运行去本进程在途运行最少的那个核（并列时轮流）。几张这样的图各配一个 Scratch，从多个线程或流里跑，
+  就会自己分摊到各个核上。`RunStats::core` 记下这次去了哪个核。Python：`Graph(core=bpurt.ANY_CORE)` 和
+  `last_run["core"]`。`bpurt-run perf --cores K --any` 可以测。在 S600 上（yolo11n、yolov5x；8 张图 ×
+  40 次，`bpurt_anycore_test`），每个核正好分到四分之一的运行，每个输出逐位相同，吞吐与手工分核相同
+  （yolov5x 4 核：473 vs 474 次/秒）。只有一个核的板子上，`kAnyCore` 就是 0 号核。
+- **`BPURT_REFUSE=a.hbm:b.hbm`** 把列出的文件（按真实路径）像别的不能跑的文件一样拒绝，原因写 "listed in
+  BPURT_REFUSE"。构建在 bpurt 上、遇到 bpurt 不能跑的文件会走另一条路的程序（BCDL 和 BLLM 退回厂商运行时），
+  可以用任何模型来测试这条路。
+- `bpurt_desc_dump` 也输出并比较调用 SPU 代码的节点的 SPU 表。
+
+### 变更
+- **默认的 f32 MatMul 与厂商的逐位相同。** 0.1 里 `native::MatMul` 用乘加融合计算（BLLM 的 CPU 插件的
+  核），与 libdnn 自己的核不逐位相同。那个核现在是 `MatMulKernel::Fused`，要显式选择；想要 0.1 的结果
+  的程序设它即可。
+- **ABI：** `GraphOptions` 多了一个成员（`matmul`），所以对着 0.1 编译的代码要重新编译；库的 soname 改为
+  `libbpurt.so.0.2`。
+- `bpurt_desc_dump` 不再比较描述符的 crc 与总大小之间的 4 个字节：那是厂商运行时不写的填充。
+
+### 修复
+- 构建树里的 Python 包（`build/python/bpurt`）随 `bpurt/__init__.py` 的修改更新；以前只在扩展模块重新链接
+  时才拷贝。
+
+## [0.1.0] — 2026-12-16
+
+第一个版本：把 BPU 图运行时独立成一个库，让 BLLM、BCDL 和其他程序在每个进程里共用一份。
+
+### 新增
+- **运行时**（`include/bpurt/runtime.h`），只经过 libbpu —— 不用 libdnn、libhbrt4、libhbtl；可以和 libdnn
+  待在同一个进程里。
+  - 自己读 `.hbm` 文件（图、张量、节点、内存空间、重定位），把文件拷进 BPU 内存一次，各张图共用权重；
+    超过 `LoadOptions::one_block_max` 的文件分两块加载：常量和其余部分。
+  - 加载时为每个 BPU 节点生成一个 libbpu 任务描述符，之后只重复提交。
+  - BPU 段之间的 CPU 节点用自己的核计算，每个都与厂商的逐位相同：quantize / dequantize、Cast、ReduceSum、
+    Softmax、Resize2dBilinearNHWC、Greater、ScatterND、GatherND 和只改视图的节点；三维 f32 MatMul 用乘加
+    融合（BLLM 的 CPU 插件的核）。其余的在加载时拒绝，并说明原因。
+  - `Model`、`Graph`（`run()`，或 `submit()` / `wait()`）、`Buffer`（`create()`，以及用于厂商 hb_mem 分配器
+    内存的 `wrap()`）、`Scratch`；运行时给行距的图像输入（`setInputStrides()`）；厂商 LLM 工具链产出的量化
+    张量的 scale；任务优先级；`allocatedBytes()` 和 `shutdown()`。
+  - 有意做成共享库：一个进程持有一份，它拥有 BPU 核句柄、每块 BPU 内存的记录（退出时释放）和多核图之间
+    的轮转。
+- **流和事件**（`include/bpurt/stream.h`）：每个流一个按顺序执行的队列，由流自己的线程清空 —— 带缓冲的图
+  启动、host 函数、事件的 record 和 wait。失败会粘住并经由事件传递；`synchronize()` 报告一次。
+  `RunOptions::clean_inputs` 在运行前把输入写回。`device()`：板子、它的 BPU 核数和 bpurt 在上面能跑的代码。
+- **多核**：`GraphOptions::core` 把编给单核的图放到多核板子（S600）的另一个核上；放在 2 号核时，描述符与
+  厂商运行时生成的逐字节相同。每核一张图、各在自己的流上，在 S600 上随核数扩展：yolov5x 32 帧，1 核
+  263.8 ms，2 核 133.1 ms，4 核 68.8 ms。
+- **`RunOptions::timeout_ms`** 限定一次运行每个 BPU 段的时间（0 用图的 `GraphOptions::timeout_ms`），供
+  接口按调用给超时的程序使用。
+- **`Model::describe()`** 也做加载时做的那些板子检查，所以板子跑不了的文件在加载之前就会说明。
+  **`Model::fileDescription()`**：文件自己的描述 —— 厂商运行时 `hbDNNGetHBMDesc` 返回的内容，即它的 LLM
+  工具链嵌在语言模型里的配置 —— 不加载文件就能读出，字节与 libdnn 给的相同（在 4 个文件上核对过，其中
+  2 个没有描述）。
+- **`version()`** 和生成的 **`bpurt/version.h`**（`BPURT_VERSION` 及其各部分）：加载的版本与编译时对着的
+  版本。
+- **时间线**：`BPURT_TRACE=<file.json>`（或 `traceStart()` / `traceStop()`）以 Perfetto 用的 Chrome trace
+  事件格式记录每次图运行、每个 BPU 节点（每核一条轨）、每段 CPU 节点（按算子名标注），以及流的 host 函数
+  和等待。关掉时每一步只多一次 relaxed 原子读。
+- **Python 包**（`import bpurt`）：`Model`、`Graph`、`Buffer`、`Scratch`、`Stream`、`Event` 以及状态和
+  时间线函数。输入输出是直接指向 BPU 内存的 numpy 视图，按张量自己的行距排布，由所看的缓冲保持存活；
+  `Graph.__call__` 拷入输入、拷出输出。等待 BPU 的调用释放 GIL；排在流上的 Python 函数持有 GIL 运行，
+  Python 异常变成流的失败。`bpurt.__version__`、`Graph.run(timeout_ms=...)`、`Model.file_description()`。
+- **BPU 内存与负载**（`include/bpurt/status.h`）：`bpuMemory()`、`bpuMemoryOf()` 和 `bpuStatus()` 只读
+  /proc 和 sysfs。基于它们的 BPU 监视器 **`bputop`** 不需要任何 hobot 库。
+- **`bpurt-run`** 查看模型（输入、输出、CPU 算子、能否在本板运行），或用随机输入计时：延迟，以及
+  `--cores` 下每核一份的吞吐。安装后它能在旁边找到 `libbpurt`（`$ORIGIN/../lib`），在 conda 环境里也一样。
+- **板上测试**：`bpurt_compare`（与 libdnn 逐字节比较每个输出；计时、长时间运行、优先级和失败路径）和对
+  一批模型跑它的 `tests/board_test.sh`；`bpurt_stream_test`；`bpurt_desc_dump`；`tests/test_python.py`，
+  设了 `BPURT_REF_PYTHON` 时与厂商的 Python 运行时逐元素比较每个输出。
+- **打包**：`find_package(bpurt)`（目标 `bpurt::bpurt`）和 pkg-config 文件。
+
+[Unreleased]: https://github.com/ruisv/bpurt/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/ruisv/bpurt/compare/ecc3a8cb9dfc776bd1b37b75f0dcc36258b8320d...v0.2.0
+[0.1.0]: https://github.com/ruisv/bpurt/tree/ecc3a8cb9dfc776bd1b37b75f0dcc36258b8320d
