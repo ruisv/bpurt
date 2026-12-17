@@ -23,6 +23,7 @@ bpurt runs compiled BPU models (`.hbm`) on D-Robotics RDK S100 / S100P / S600 bo
 - **CPU operators**: MatMul (f32), quantize / dequantize, Cast, ReduceSum, Softmax, Resize2dBilinearNHWC, Greater, ScatterND, GatherND, and nodes that only re-view bytes.
 - **Image inputs**: the luma and chroma planes of NV12, with row strides given at run time. Files for the S100 / S100P need 32-byte alignment, files for the S600 need 64.
 - **Quantised tensors**: the s16 inputs, caches and logits from the vendor's LLM toolchain, with the scales libdnn gives.
+- **SPU calls**: BPU nodes that call code on the SPU, the RISC-V core inside the BPU (where the compiler puts TopK and Sort). The BPU firmware loads and links that code; bpurt hands it a copy of the code and the two tables it needs, byte for byte as the vendor runtime builds them. nash-m files so far.
 
 Anything it does not recognise is refused at load, with the reason; nothing is run on a guess. `bpurt::Model::describe()` lists, without loading the file, whether each graph can run.
 

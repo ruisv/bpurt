@@ -23,6 +23,7 @@ bpurt 在 D-Robotics RDK S100 / S100P / S600 上运行编译好的 BPU 模型（
 - **CPU 算子**：MatMul（f32）、quantize / dequantize、Cast、ReduceSum、Softmax、Resize2dBilinearNHWC、Greater、ScatterND、GatherND，以及只改视图的节点。
 - **图像输入**：NV12 的亮度、色度两个平面，行距在运行时给。S100 / S100P 的文件要求 32 字节对齐，S600 的要求 64 字节。
 - **量化张量**：厂商 LLM 工具链产出的 s16 输入、缓存和 logits，scale 与 libdnn 给出的一致。
+- **SPU 调用**：BPU 节点调用 SPU（BPU 里的 RISC-V 核，编译器把 TopK、Sort 放在那里）上的代码。代码由 BPU 固件装载和链接，bpurt 给它备好代码的拷贝和两张表，与厂商运行时生成的逐字节相同。目前只有 nash-m 的文件。
 
 遇到不认识的东西就在加载时拒绝，并说明原因，不会猜着运行。`bpurt::Model::describe()` 可以在不加载的情况下列出每张图能不能跑。
 

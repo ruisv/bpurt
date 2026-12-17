@@ -277,6 +277,8 @@ Plan analyze(const HbmFile& f, uint32_t gi) {
     if (n.unknown) refuse("node " + n.name + " has fields or register kinds this reader does not know");
     if (n.device == kDevBpu) {
       ++info.bpu_nodes;
+      const std::string spu = checkSpuCalls(f, n);
+      if (!spu.empty()) refuse(spu);
       std::set<uint32_t> cores;
       for (const auto& t : n.tasks) {
         cores.insert(t.core);
@@ -590,6 +592,7 @@ std::shared_ptr<Model> Model::open(const std::string& path, const LoadOptions& o
     std::memcpy(d.cpu(r.writeAt), &v, 4);
   }
   for (const ImageBlock& b : d.image.blocks) devClean(b.mem.va, b.mem.size);
+  if (!f.spuElf.empty()) d.spuCode = &spuCodeCopy(f.spuElf);
   d.scratch = Scratch::create();
   registry()[key] = m;
   return m;

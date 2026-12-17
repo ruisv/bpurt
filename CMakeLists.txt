@@ -58,6 +58,7 @@ target_include_directories(bpurt PUBLIC
   $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 target_include_directories(bpurt PRIVATE src)
 target_include_directories(bpurt SYSTEM PRIVATE "${BPURT_BPU_INCLUDE}")
+target_sources(bpurt PRIVATE src/spu.cc)   # nodes that call code on the SPU
 target_link_libraries(bpurt PRIVATE "${BPURT_BPU_LIB}" PUBLIC Threads::Threads)
 # The vendor's CPU kernels round every multiply and add on its own; a fused multiply-add
 # would round once and change the last bit (src/cpu_kernels.h).

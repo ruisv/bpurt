@@ -174,14 +174,38 @@ void setImageCheck(bool on);
 std::vector<std::pair<uint64_t, uint64_t>> imageLayout(const HbmFile& f, const LoadOptions& options);
 uint64_t imageBlockBytes(uint64_t len);
 
+// The SPU side of a node's descriptor (spu.cc): the tables the descriptor's last two memory
+// entries hold, which the caller places in BPU memory and points those entries at.
+struct SpuParts {
+  SpuSpec spec;                         // pid, uid and timeS are set by the caller
+  std::vector<uint8_t> vars, table;     // the variable table and the SPU table
+  uint32_t varsMem = 0, tableMem = 0;   // their memory entries
+};
+
 // The descriptor of BPU node `k` of a plan, for the core `core`: the functions compiled for
 // that core, or for a node compiled for one core, its functions placed on `core`. Memory entries of the graph's own spaces are left at address 0 and listed in
 // `uses` as (slot, entry) for the caller to fill in. Image planes are described at their
-// tightest strides; their stride registers are listed in `strideRegs`.
+// tightest strides; their stride registers are listed in `strideRegs`. A node that calls SPU
+// code needs `spuCode`, the model's copy of the SPU ELF, and `spu` (see SpuParts).
 DescriptorSpec nodeDescriptorSpec(const HbmFile& f, const Plan& plan, size_t k, uint32_t core, const ImageMap& image,
                                   const std::vector<uint64_t>& coreBase,
                                   std::vector<std::pair<int32_t, uint32_t>>* uses,
-                                  std::vector<StrideRegUse>* strideRegs = nullptr);
+                                  std::vector<StrideRegUse>* strideRegs = nullptr,
+                                  const MemEntry* spuCode = nullptr, SpuParts* spu = nullptr);
+
+// Why the SPU calls of node `n` cannot be run; "" when they can, or when it makes none.
+std::string checkSpuCalls(const HbmFile& f, const Node& n);
+// Append the SPU entries of node `n` (which checkSpuCalls passed) to `s`; fills `sp`.
+void addSpuEntries(const HbmFile& f, const Node& n, const MemEntry& spuCode, DescriptorSpec* s, SpuParts* sp);
+// Where the model's copy of the SPU ELF is, for `core`.
+MemEntry spuCodeEntry(const ImageBlock& b, uint32_t core);
+
+// The memory SPU calls use is made once per process and content, and kept until the process
+// exits (spu.cc says why): the copy of an SPU ELF with these bytes, and a block holding a
+// variable table at offset 0 and an SPU table at kPage. Thread-safe.
+const ImageBlock& spuCodeCopy(const std::vector<uint8_t>& elf);
+const DevMem& spuTablesCopy(const std::vector<uint8_t>& vars, const std::vector<uint8_t>& table);
+uint64_t spuKeptBytes();   // what those hold
 
 }  // namespace detail
 
@@ -189,6 +213,8 @@ struct Model::Impl {
   std::string path;
   std::unique_ptr<detail::HbmFile> file;
   detail::ImageMap image;
+  // The process's copy of the file's SPU ELF, when it has one (spu.cc; never freed before exit).
+  const detail::ImageBlock* spuCode = nullptr;
   std::vector<uint64_t> coreBase;   // see coreBaseValues()
   std::shared_ptr<Scratch> scratch;
   std::mutex mu;

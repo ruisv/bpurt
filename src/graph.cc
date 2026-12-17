@@ -196,7 +196,8 @@ Gate& multiCoreTurn() {
 DescriptorSpec detail::nodeDescriptorSpec(const HbmFile& f, const Plan& plan, size_t k, uint32_t core,
                                           const ImageMap& image, const std::vector<uint64_t>& coreBase,
                                           std::vector<std::pair<int32_t, uint32_t>>* uses,
-                                          std::vector<StrideRegUse>* strideRegs) {
+                                          std::vector<StrideRegUse>* strideRegs, const MemEntry* spuCode,
+                                          SpuParts* spu) {
   const Node& n = f.nodes[plan.bpuNodes[k]];
   const MemEntry ro = image.at(f.rodataFileOffset, f.rodataSize, core);
   // A node compiled for one core has functions for core 0 only; it runs on any core with
@@ -212,6 +213,7 @@ DescriptorSpec detail::nodeDescriptorSpec(const HbmFile& f, const Plan& plan, si
     if (t.core != fnCore) continue;   // another core's functions
     FuncCallSpec fc;
     fc.attr = t.attrPresent;
+    fc.attrValue = t.attr;
     fc.instrMem = (uint32_t)s.mems.size();
     s.mems.push_back(image.at(t.instrFileOffset, t.instrSize, core));
     for (const RegDemand& r : t.regs) {
@@ -249,6 +251,12 @@ DescriptorSpec detail::nodeDescriptorSpec(const HbmFile& f, const Plan& plan, si
     }
     s.funccalls.push_back(std::move(fc));
   }
+  if (!n.spuCalls.empty()) {
+    const std::string why = checkSpuCalls(f, n);
+    if (!why.empty()) throw Error(why);
+    if (!spuCode || !spu) throw Error("node " + n.name + " calls SPU code; no copy of it was given");
+    addSpuEntries(f, n, *spuCode, &s, spu);
+  }
   return s;
 }
 
@@ -259,6 +267,9 @@ void Graph::Impl::build() {
   for (const auto& im : plan->images) imageStrides.push_back(im.tightest);
   const uint32_t pid = (uint32_t)getpid();
   const uint64_t now = monotonicNs();
+  // The SPU tables carry a time stamp too: one for the whole process, so that the same node
+  // gets the same tables every time (see spuTablesCopy).
+  static const uint64_t spuTimeS = (uint64_t)::time(nullptr);
   uint64_t slabBytes = 0;
   for (size_t k = 0; k < plan->bpuNodes.size(); ++k) {
     nodeDesc.push_back((uint32_t)descs.size());
@@ -266,10 +277,20 @@ void Graph::Impl::build() {
       const uint32_t c = plan->bpuCores[k] == 1 ? opt.core : i;   // one-core nodes: where they were asked to run
       std::vector<std::pair<int32_t, uint32_t>> uses;
       std::vector<StrideRegUse> sr;
-      DescriptorSpec s = nodeDescriptorSpec(f, *plan, k, c, m->image, m->coreBase, &uses, &sr);
+      SpuParts sp;
+      sp.spec.pid = pid;
+      sp.spec.timeS = spuTimeS;
+      const MemEntry code = m->spuCode ? spuCodeEntry(*m->spuCode, c) : MemEntry{};
+      DescriptorSpec s = nodeDescriptorSpec(f, *plan, k, c, m->image, m->coreBase, &uses, &sr,
+                                            m->spuCode ? &code : nullptr, &sp);
       s.pid = pid;
       s.timeNs = now;
       Descriptor d = buildDescriptor(s);
+      if (!sp.table.empty()) {   // the SPU tables: the process's copy of them (spu.cc)
+        const DevMem& t = spuTablesCopy(sp.vars, sp.table);
+        patchMemEntry(d.bytes.data(), d.pos[sp.varsMem], t.va, t.coreDev[c], t.coreHost[c]);
+        patchMemEntry(d.bytes.data(), d.pos[sp.tableMem], t.va + kPage, t.coreDev[c] + kPage, t.coreHost[c] + kPage);
+      }
       Desc rec;
       rec.bytes = std::move(d.bytes);
       rec.pos = std::move(d.pos);

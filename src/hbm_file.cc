@@ -531,13 +531,14 @@ HbmFile::HbmFile(const std::string& p) : path(p) {
     n.device = fb.getU8(t, 5, 0);
     const uint64_t impl = fb.table(t, 6);
     if (n.device == kDevBpu && impl) {
-      n.unknown |= fb.check(impl, bits({0}), "BpuNode");
+      n.unknown |= fb.check(impl, bits({0, 2}), "BpuNode");
       for (uint64_t k : fb.vecTables(impl, 0)) {
         BpuTask task;
         n.unknown |= fb.check(k, bits({0, 1, 2, 4}), "BpuTask");
         task.core = fb.getU32(k, 0, 0);
         task.symbol = fb.sref(k, 1);
         task.attrPresent = fb.has(k, 4);
+        task.attr = fb.getU32(k, 4, 0);
         for (uint64_t g : fb.vecTables(k, 2)) {
           n.unknown |= fb.check(g, bits({0, 1, 2}), "RegDemand");
           RegDemand d;
@@ -565,6 +566,23 @@ HbmFile::HbmFile(const std::string& p) : path(p) {
           task.regs.push_back(d);
         }
         n.tasks.push_back(std::move(task));
+      }
+      // Slot 2: the calls into SPU code, {symbol (string), arguments, inputs, outputs, and
+      // three more lists of numbers} each. Which ones are understood is decided in analyze().
+      for (uint64_t c : fb.vecTables(impl, 2)) {
+        SpuCall call;
+        call.unknown = fb.check(c, bits({0, 1, 2, 3, 4, 5, 6}), "SpuCall");
+        call.symbol = fb.sref(c, 0);
+        call.args = fb.vecU32(c, 1);
+        call.inputs = fb.vecU32(c, 2);
+        call.outputs = fb.vecU32(c, 3);
+        call.f4 = fb.vecU32(c, 4);
+        call.f5 = fb.vecU32(c, 5);
+        call.f6 = fb.vecU32(c, 6);
+        for (const auto* list : {&call.args, &call.inputs, &call.outputs})
+          for (uint32_t v : *list)
+            if (v >= variables.size()) bad(path, "SPU call argument out of range");
+        n.spuCalls.push_back(std::move(call));
       }
     } else if (n.device == kDevCpu && impl) {
       n.unknown |= fb.check(impl, bits({0, 1}), "CpuNode");
@@ -665,6 +683,27 @@ HbmFile::HbmFile(const std::string& p) : path(p) {
   }
   for (auto& m : memspaces)
     if (m.kind == kMsConstant && m.size == 0) m.size = rodataSize;
+
+  // ---- the SPU ELF: loaded and linked by the BPU firmware, from a copy of the section. A
+  // call names its function by the function's index in the ELF's dynamic symbol table.
+  if (const Section* ss = outer.find(".horizon.spu_elf")) {
+    Elf spu(path, f, fileSize, ss->offset, ss->size);
+    if (spu.type != 3 || spu.machine != 243) bad(path, "the SPU code is not a RISC-V shared object");
+    spuElfFileOffset = ss->offset;
+    spuElfSize = ss->size;
+    spuElf.assign(f + ss->offset, f + ss->offset + ss->size);   // inside the file: Elf checked it
+    std::unordered_map<std::string_view, int64_t> index;
+    if (const Section* ds = spu.find(".dynsym")) {
+      const std::vector<Sym> syms = spu.symbols(*ds);
+      for (size_t i = 1; i < syms.size(); ++i)
+        if (syms[i].shndx && !syms[i].name.empty()) index.emplace(syms[i].name, (int64_t)i);
+    }
+    for (auto& n : nodes)
+      for (auto& c : n.spuCalls) {
+        auto it = index.find(c.symbol);
+        if (it != index.end()) c.dynIndex = it->second;
+      }
+  }
 
   // ---- load-time relocations of the embedded ELFs
   //   type 9 (ACU): u32 at P      = (base + S + A) >> 4
