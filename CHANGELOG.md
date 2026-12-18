@@ -99,9 +99,9 @@ version may change the ABI: the library's soname carries major and minor (`libbp
   after it; files with any other are refused. 20 more nash-m models (ten call layouts — three calls
   in a chain, two independent calls, TopK and Sort in either order, a call first or last in its
   node, tensor-engine work between two calls, small and wide TopKs — each from two toolchain
-  releases) give descriptors and tables byte-identical to the vendor runtime's; the 18 that bpurt
-  runs (two put Sort on the CPU, which bpurt has no kernel for) give outputs identical to the
-  simulator and to libdnn. The 77-file regression stays bit-identical.
+  releases) give descriptors and tables byte-identical to the vendor runtime's, and all 20 give
+  outputs identical to the simulator and to libdnn (the two from 4.7.5 that put Sort on the CPU
+  through the new Sort kernel). The 77-file regression stays bit-identical.
 
 ### Fixed
 - **The SPU code entry of a descriptor for cores 1–3 now carries the CPU address of copy 0**, as the
