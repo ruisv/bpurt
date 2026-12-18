@@ -31,10 +31,20 @@ constexpr uint32_t kFeatureSpu = 0x10000;   // the descriptor's first feature wo
 // after another under bpurt, and 8 under the vendor runtime, all gave the right outputs, some
 // of them with their copy at the address, and on the physical memory, an earlier one had (and
 // on an S600, 6 under bpurt and 4 under the vendor runtime).
-// Whatever the firmware remembers ends with the process. Which state that is, is not known, so
-// within a process nothing it may remember is ever moved or rewritten here: each SPU ELF, and
-// each pair of SPU tables, gets memory of its own once per process and content, and every
-// model and graph with the same bytes uses that memory.
+// Whatever the firmware remembers ends with the process.
+//
+// What it remembers within one, measured on an S100P with a build that gave the memory back:
+// the hang comes back when a fresh, unlinked copy of the same SPU ELF lands at the address of
+// the copy linked before and the SPU table names the same process id and HBM id (its debug
+// record) — the run then times out. Change any one of those and the fresh copy is linked and
+// runs: the copy at another address, another ELF at that address, another process id, or
+// another HBM id in the table. New tables for a copy that stayed linked are fine. So the
+// firmware appears to keep a record of each linked ELF by those, and to take a fresh copy that
+// matches one for the linked copy. The vendor runtime gives each load a new HBM id (1000, 1040,
+// 1077, ... in one process), and its loads, released and repeated at the same address, ran
+// right. Here nothing the firmware may remember is ever moved or rewritten within a process
+// instead: each SPU ELF, and each pair of SPU tables, gets memory of its own once per process
+// and content, and every model and graph with the same bytes uses that memory.
 struct Kept {
   std::mutex mu;
   std::map<std::vector<uint8_t>, std::unique_ptr<SpuCode>> code;
