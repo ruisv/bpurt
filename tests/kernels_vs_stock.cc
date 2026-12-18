@@ -605,6 +605,43 @@ void viewCase(const char* what) {
   refused(c);
 }
 
+// The views of one result of a node with several (Sort's values or indices) list all the
+// results as inputs: native::View(Tensor, Tensor) and longer. bpurt takes such a view as
+// nothing to do when its output lies on one of its inputs (model.cc); the vendor's kernels
+// for two to four inputs must write nothing, to their output or their inputs.
+void viewManyCase() {
+  for (size_t ins = 2; ins <= 4; ++ins) {
+    const ude::Kernel* k = nullptr;
+    for (const auto& q : *hbtl::getSliverCHandle()->getKernels())
+      if (q->name && std::strcmp(q->name, "native::View") == 0 && q->ins == ins) k = q.get();
+    char what[64];
+    std::snprintf(what, sizeof what, "view of %zu inputs [2,5,37] -> [2,37,5]", ins);
+    if (!k) {
+      std::printf("FAIL %-52s no stock kernel\n", what);
+      ++failures;
+      continue;
+    }
+    std::vector<Tensor> in;
+    for (size_t i = 0; i < ins; ++i) {
+      in.emplace_back(i % 2 ? DType::F32 : DType::S8, std::vector<int64_t>{2, 5, 37});
+      for (int64_t e = 0; e < in.back().count(); ++e) in.back().at<int8_t>(e) = int8_t(e * 7 + int64_t(i));
+    }
+    Tensor out(DType::S8, {2, 37, 5});
+    const Tensor out0 = out;
+    const std::vector<Tensor> in0 = in;
+    std::vector<ude::Variable> v{ude::Variable(out.ref())};
+    for (auto& t : in) v.emplace_back(t.ref());
+    std::vector<ude::Variable*> stack;
+    for (auto& q : v) stack.push_back(&q);
+    const ude::Status s = k->invoke(stack);
+    bool untouched = !s.failed() && out.buf == out0.buf;
+    for (size_t i = 0; i < ins; ++i) untouched = untouched && in[i].buf == in0[i].buf;
+    std::printf("%s %-52s the vendor's kernel %s\n", untouched ? "ok  " : "FAIL", what,
+                untouched ? "writes nothing" : "wrote to its operands: revisit model.cc");
+    failures += !untouched;
+  }
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------- LayerNorm / Linear / block quantisation / MatMul
@@ -861,6 +898,7 @@ int main(int argc, char** argv) {
   gatherTuplesCase("gatherND [6,5,7] padded by [3,4,2] tuples");
 
   viewCase("view [2,3,5] -> [5,6] elsewhere (refused)");
+  viewManyCase();
 
   castCase("cast siglip s64 -> s16 [1,256]", DType::S64, DType::S16, {1, 256}, false);
   castCase("cast s64 -> s16 wide range", DType::S64, DType::S16, {4099}, false);

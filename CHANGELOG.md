@@ -15,6 +15,14 @@ version may change the ABI: the library's soname carries major and minor (`libbp
 ## [Unreleased]
 
 ### Added
+- **Views of one result of a node with several.** When a Sort along a middle or the first axis
+  has nothing else on the CPU around it (the compiler transposes on the BPU, so that the node
+  sorts along the last axis), its results go on through `native::View(Tensor, Tensor)` nodes:
+  views that list both results as their inputs and lie on one of them. Such a view is now taken
+  as nothing to do, as a view on its one input already was: the vendor's View kernels, for one to
+  four inputs, all return without touching memory (`bpurt_kernels_vs_stock` checks that they
+  write nothing). A view whose output lies elsewhere is still refused. None of the 204 model
+  files on the test board has a view with several inputs.
 - **SPU calls in nash-p files: nodes that call SPU code now run on the S600 too.** Each BPU core
   gets a copy of the SPU code of its own, placed as the vendor runtime places them, because each
   core's firmware links the copy it runs for the addresses that core sees, and the S600's four

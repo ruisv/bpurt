@@ -410,16 +410,22 @@ Plan analyze(const HbmFile& f, uint32_t gi) {
     }
     size_t nOut = 0;
     for (const auto& v : n.vars) nOut += v.usage == kUseOutput;
-    if (op == "native::View" && n.params.size() == 2 && nOut == 1) {
+    if (op == "native::View" && n.params.size() >= 2 && n.params.size() <= 5 && nOut == 1) {
       // A view only re-describes bytes. When the compiler placed its output on its input
-      // (same space, same offset, same extent) there is nothing to do.
+      // (same space, same offset, same extent) there is nothing to do. A view of one result
+      // of a node with several lists all of them as its inputs — native::View(Tensor, Tensor)
+      // after a Sort, its output on the values or on the indices — and the vendor's View
+      // kernels, for one to four inputs, all return without touching memory.
       const Variable& o = f.variables[n.params[0]];
-      const Variable& i = f.variables[n.params[1]];
       const Type& to = f.types[o.type];
-      const Type& ti = f.types[i.type];
-      if (to.tag == kTagTensor && ti.tag == kTagTensor && o.memspace == i.memspace && o.offset == i.offset &&
-          to.memSize == ti.memSize && f.elemTag(to) == f.elemTag(ti))
-        continue;
+      bool onInput = false;
+      for (size_t k = 1; k < n.params.size() && !onInput; ++k) {
+        const Variable& i = f.variables[n.params[k]];
+        const Type& ti = f.types[i.type];
+        onInput = to.tag == kTagTensor && ti.tag == kTagTensor && o.memspace == i.memspace && o.offset == i.offset &&
+                  to.memSize == ti.memSize && f.elemTag(to) == f.elemTag(ti);
+      }
+      if (onInput) continue;
       // otherwise refused below, with the reason (cpu_kernels.cc)
     }
     if (op == "native::MatMul" && n.params.size() == 3 && nOut == 1) {
