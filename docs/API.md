@@ -154,7 +154,7 @@ One input or output. Read-only.
 | `dtype` | `str` | element type, by bpurt name (`"f32"`, `"s16"`, … see [Conventions](#conventions)) |
 | `dims` | `list[int]` | shape |
 | `strides` | `list[int]` | bytes from one index to the next, per dimension; `-1` where the caller gives the stride at run time ([image inputs](#image-inputs-strides-given-at-run-time)) |
-| `byte_size` | `int` | bytes from the first element to the end of the last |
+| `byte_size` | `int` | the tensor's size as its type gives it: first element to the end of the last, rounded up (to 256 bytes in the files seen), never past its memory space |
 | `buffer_size` | `int` | bytes a buffer bound to this tensor must hold (for strides given at run time: at the tightest allowed) |
 | `offset` | `int` | where the tensor starts inside that buffer |
 | `alignment` | `int` | the boundary the bound memory must start on; strides given at run time are multiples of it too |
@@ -483,8 +483,10 @@ queueing behind other work on the core included.
 
 - **`Graph.priority`** (read and write; also `Graph(priority=...)`) — the libbpu task priority,
   applied from the next run: 0 is the lowest, larger values are taken from the queue first. The
-  driver keeps 8 levels and the hardware 3, so values above 2 do not overtake 2 inside the BPU. A
-  node compiled for several cores never overtakes another such node of this process.
+  driver keeps 8 levels and the hardware 3, so values above 2 do not overtake 2 inside the BPU.
+  Nodes compiled for several cores, of graphs on different `Scratch`es, may be on the BPU together
+  at one priority; one at another priority waits until this process has none in flight, and never
+  overtakes them.
 - **`bpurt.priority_from_ucp(ucp_priority) -> int`** — the libbpu priority for a hobot UCP priority
   (0..255), as libdnn maps it: 255 → 2, 254 → 1, anything below → 0.
 
@@ -496,6 +498,7 @@ queueing behind other work on the core included.
 | `BPURT_TRACE_MAX=n` | the most events a timeline records (default 2,000,000; noted in the file when reached) |
 | `BPURT_CPU_THREADS=n` | threads for CPU nodes when `cpu_threads` is 0 (at most 16) |
 | `BPURT_REFUSE=a.hbm:b.hbm` | refuse the files listed (by real path) with the reason "listed in BPURT_REFUSE", to test a program's way around a file bpurt cannot run |
+| `BPURT_TASK_RING=1` | every graph holds one BPU task per core instead of one per node and core: fewer of the board's 1022 task ids held, about 9 µs more per node and core. Unset, a graph falls back to it by itself when the board has too few ids left |
 
 ## What the Python package leaves out
 

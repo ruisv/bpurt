@@ -348,6 +348,7 @@ sudo bputop       # 看得到所有进程的 BPU 内存（普通用户只看得�
 | `BPURT_TRACE_MAX=n` | 时间线最多记多少个事件（默认 2,000,000，超出时在文件里注明） |
 | `BPURT_CPU_THREADS=n` | CPU 节点的线程数（含调用线程，最多 16）；`GraphOptions::cpu_threads` 优先 |
 | `BPURT_REFUSE=a.hbm:b.hbm` | 把列出的文件当作不能运行（按真实路径比较），用来测试上层程序的回退路径 |
+| `BPURT_TASK_RING=1` | 每张图只占每个核一个 BPU 任务，提交每个节点时再指向它的描述符；占的任务 ID 少（全板 1022 个，所有进程共用），每个节点每个核多约 9 µs。不设时每个节点常驻一个任务，任务 ID 不够时自动改用这种方式 |
 
 ## 支持范围
 
@@ -510,6 +511,7 @@ Python 包。CMake 选项：
 | `tests/board_test.sh` | 对一批模型跑上面这些 |
 | `bpurt_stream_test` | 流和事件的结果与同步运行一致；顺序、跨流等待、失败传递 |
 | `bpurt_anycore_test` | `kAnyCore` 的图从多个线程一起跑，每次的输出都与 0 号核上的参照逐位相同；多核板上每个核都用到 |
+| `bpurt_turn_test` | 两张多核编译的图从两个线程一起跑，优先级相同和不同各几轮，每次的输出都与参照逐位相同，没有超时 |
 | `bpurt_reset_test` | 故意超时让一次运行失败，`reset()` 后输出与之前逐位相同，内存不变 |
 | `bpurt_opencv_test` | BPU 内存里的 `cv::Mat`：分配、ROI、OpenCV 原地写入后绑给图，与拷贝像素的结果逐位相同 |
 | `bpurt_kernels_vs_stock` | CPU 核与厂商的核直接对比（需要厂商的 CPU 核头文件） |

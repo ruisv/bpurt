@@ -109,10 +109,34 @@ struct Graph::Impl {
     uint64_t task = 0;
     uint32_t node = 0;
     uint32_t core = 0;
+    bool bound = false;   // its task is bound to `core` (see configure())
   };
   std::vector<Desc> descs;          // per BPU node, one per core it runs on, cores in order
   std::vector<uint32_t> nodeDesc;   // per BPU node: its first descriptor
   DevMem slab;   // every descriptor of this graph, each on its own page
+
+  // One task per core (bound or not) instead of one per descriptor, pointed at each node's
+  // descriptor as the node is submitted: see configure().
+  bool ring = false;
+  std::vector<uint64_t> ringTasks;
+  static size_t ringKey(const Desc& d) { return (size_t)d.core * 2 + (d.bound ? 1 : 0); }
+  uint64_t taskOf(const Desc& d) const { return ring ? ringTasks[ringKey(d)] : d.task; }
+  void loadTask(const Desc& d) {
+    const uint64_t t = ringTasks[ringKey(d)];
+    taskConfigure(t, slab.va + d.slabOff, (uint32_t)d.bytes.size());
+    taskSetPriority(t, appliedPrio);
+    if (d.bound) taskBindCore(t, d.core);
+  }
+  void freeTasks() {
+    for (auto& d : descs) {
+      taskFree(d.task);   // cancels a task still queued
+      d.task = 0;
+    }
+    for (auto& t : ringTasks) {
+      taskFree(t);
+      t = 0;
+    }
+  }
 
   struct RegionRun {
     const Region* r = nullptr;
@@ -159,7 +183,7 @@ struct Graph::Impl {
 
   ~Impl() {
     dropLoad();
-    for (auto& d : descs) taskFree(d.task);   // cancels a task still queued
+    freeTasks();
     devFree(slab);
     releaseTurn();
     if (inFlight) Access::of(*scratch).run.unlock();
@@ -196,15 +220,55 @@ struct Graph::Impl {
 };
 
 namespace {
-// One multi-core node of this process in flight at a time, from its submission until all
-// its tasks are done. Two of them overlapping at different priorities can wait for each other
+// The multi-core nodes of this process in flight, from their submission until all their
+// tasks are done. Two of them overlapping at different priorities can wait for each other
 // forever: a high-priority node that arrives while some cores have started a low-priority one
 // and others have not takes the cores that have not, and each waits for a peer the other
-// holds (seen on the S600: both time out). Single-core nodes do not take it. A Gate, as
+// holds (seen on the S600: both time out). At one priority that cannot happen: each node's
+// tasks are handed to all its cores without another node's in between (CoreLock), and every
+// core takes them in that order (on the S600, about 850 interleavings at one priority, none
+// stuck). So nodes at one priority overlap, and a node at another waits until none is in
+// flight; first come, first served across priorities. Single-core nodes do not take part.
 // wait() may come from another thread than submit().
-Gate& multiCoreTurn() {
-  static Gate* g = new Gate;   // never destroyed: graphs released at exit may still need it
-  return *g;
+class MultiCoreTurn {
+ public:
+  void enter(uint32_t prio) {
+    std::unique_lock<std::mutex> l(m_);
+    const uint64_t me = next_++;
+    waiting_.push_back({me, prio});
+    cv_.wait(l, [&] {
+      if (inFlight_ && prio_ != prio) return false;
+      for (const auto& w : waiting_)
+        if (w.first < me && w.second != prio) return false;   // someone at another priority came first
+      return true;
+    });
+    for (auto it = waiting_.begin(); it != waiting_.end(); ++it)
+      if (it->first == me) {
+        waiting_.erase(it);
+        break;
+      }
+    prio_ = prio;
+    ++inFlight_;
+    cv_.notify_all();   // those behind at this priority may follow
+  }
+  void leave() {
+    {
+      std::lock_guard<std::mutex> l(m_);
+      --inFlight_;
+    }
+    cv_.notify_all();
+  }
+
+ private:
+  std::mutex m_;
+  std::condition_variable cv_;
+  std::vector<std::pair<uint64_t, uint32_t>> waiting_;   // (arrival, priority)
+  uint64_t next_ = 0;
+  uint32_t inFlight_ = 0, prio_ = 0;
+};
+MultiCoreTurn& multiCoreTurn() {
+  static MultiCoreTurn* t = new MultiCoreTurn;   // never destroyed: graphs released at exit may still need it
+  return *t;
 }
 
 // Runs of kAnyCore graphs in flight in this process, per core.
@@ -325,6 +389,10 @@ void Graph::Impl::build() {
       rec.pos = std::move(d.pos);
       rec.node = plan->bpuNodes[k];
       rec.core = c;
+      // The tasks of a multi-core node wait for each other inside the BPU: each must be on
+      // its own core before any of them runs. So are one-core nodes with a descriptor per
+      // core (kAnyCore), and those placed on another core than 0, as the vendor runtime does.
+      rec.bound = plan->bpuCores[k] > 1 || anyCore || fixedCore != 0;
       rec.slabOff = slabBytes;
       slabBytes += alignUp(rec.bytes.size(), kPage);
       for (const auto& u : uses) slots[u.first].uses.push_back({(uint32_t)descs.size(), u.second});
@@ -449,31 +517,51 @@ void Graph::Impl::refresh() {
   }
 }
 
+constexpr uint64_t kBoardTaskIds = 1022;   // the driver's task id pool, for every process on the board
+
+// Every descriptor gets a task of its own, configured once and submitted on every run. The
+// task ids behind tasks are shared by every process on the board, 1022 of them, and a large
+// graph compiled for four cores takes hundreds (the S600 Qwen3.5-4B prefill: 868). When the
+// board has too few left, the graph keeps one task per core instead, and points it at each
+// node's descriptor as the node is submitted; a graph has one BPU node on the BPU at a time,
+// so that is all it needs. BPURT_TASK_RING=1 makes every graph do that.
 void Graph::Impl::configure() {
   refresh();
+  appliedPrio = prio;
+  static const bool forceRing = [] {
+    const char* e = std::getenv("BPURT_TASK_RING");
+    return e && std::string(e) == "1";
+  }();
+  // A graph that needs more tasks than the board has ids, counting the ones this process
+  // already holds, goes straight to the ring: asking the driver for them anyway would only
+  // log "Can't get bpu global id" in the kernel log.
+  ring = forceRing || descs.size() + liveTasks() > kBoardTaskIds;
   try {
-    for (auto& d : descs) {
-      d.task = taskAlloc();
-      taskConfigure(d.task, slab.va + d.slabOff, (uint32_t)d.bytes.size());
-      taskSetPriority(d.task, prio);
+    if (!ring)
+      for (auto& d : descs) {
+        d.task = taskTryAlloc();
+        if (!d.task) {
+          ring = true;
+          freeTasks();
+          break;
+        }
+        taskConfigure(d.task, slab.va + d.slabOff, (uint32_t)d.bytes.size());
+        taskSetPriority(d.task, prio);
+        if (d.bound) taskBindCore(d.task, d.core);   // the binding stays
+      }
+    if (ring) {
+      ringTasks.assign(2 * kMaxCores, 0);
+      for (const auto& d : descs) {
+        uint64_t& t = ringTasks[ringKey(d)];
+        if (t) continue;
+        t = taskAlloc();
+        loadTask(d);
+      }
     }
-    // The tasks of a multi-core node wait for each other inside the BPU: each must be on
-    // its own core before any of them runs. Bound once; the binding stays.
-    for (size_t k = 0; k < plan->bpuNodes.size(); ++k)
-      if (plan->bpuCores[k] > 1)
-        for (uint32_t c = 0; c < plan->bpuCores[k]; ++c) taskBindCore(descs[nodeDesc[k] + c].task, c);
-      else if (anyCore)   // one descriptor per core, each bound to its core
-        for (uint32_t c = 0; c < variants; ++c) taskBindCore(descs[nodeDesc[k] + c].task, c);
-      else if (opt.core != 0 && opt.core != kAnyCore)   // placed on another core, bound to it as the vendor runtime does
-        taskBindCore(descs[nodeDesc[k]].task, opt.core);
   } catch (...) {
-    for (auto& d : descs) {
-      taskFree(d.task);
-      d.task = 0;
-    }
+    freeTasks();
     throw;
   }
-  appliedPrio = prio;
   configured = true;
 }
 
@@ -649,7 +737,7 @@ void Graph::prepare() {
 void Graph::Impl::releaseTurn() {
   if (!turnHeld) return;
   turnHeld = false;
-  multiCoreTurn().unlock();
+  multiCoreTurn().leave();
 }
 
 // The core this run's one-core nodes go to: with kAnyCore, the one with the fewest runs of
@@ -691,16 +779,19 @@ void Graph::Impl::submitStep(size_t i) {
   int rc = 0;
   if (n == 1) {
     const Desc& d = descs[descOf(k, 0)];
-    rc = taskSubmit(d.task, d.core);
+    if (ring) loadTask(d);
+    rc = taskSubmit(taskOf(d), d.core);
   } else {
-    multiCoreTurn().lock();
+    if (ring)
+      for (uint32_t c = 0; c < n; ++c) loadTask(descs[first + c]);
+    multiCoreTurn().enter(appliedPrio);
     turnHeld = true;
     try {
       // As the vendor runtime does: lock the cores only while the tasks are handed over, so
       // that another process's multi-core tasks queue either before or after all of ours.
       CoreLock lock((1u << n) - 1);
       for (; submitted < n; ++submitted) {
-        rc = taskSubmit(descs[first + submitted].task, submitted);
+        rc = taskSubmit(taskOf(descs[first + submitted]), submitted);
         if (rc != 0) break;
       }
     } catch (...) {
@@ -709,7 +800,7 @@ void Graph::Impl::submitStep(size_t i) {
     }
     if (rc != 0) {
       // Tasks already handed over wait for the one that was not: take them back.
-      for (uint32_t c = 0; c < submitted; ++c) taskCancel(descs[first + c].task);
+      for (uint32_t c = 0; c < submitted; ++c) taskCancel(taskOf(descs[first + c]));
       if (submitted) broken = true;
       releaseTurn();
     }
@@ -724,9 +815,9 @@ void Graph::Impl::waitStep(size_t i) {
   const uint32_t k = plan->steps[i].index, n = plan->bpuCores[k];
   const int timeout = pendingOptions.timeout_ms > 0 ? pendingOptions.timeout_ms : opt.timeout_ms;
   for (uint32_t c = 0; c < n; ++c) {
-    const int rc = taskWait(descs[descOf(k, c)].task, timeout);
+    const int rc = taskWait(taskOf(descs[descOf(k, c)]), timeout);
     if (rc != 0) {
-      for (uint32_t j = 0; j < n; ++j) taskCancel(descs[descOf(k, j)].task);
+      for (uint32_t j = 0; j < n; ++j) taskCancel(taskOf(descs[descOf(k, j)]));
       queued = SIZE_MAX;
       broken = true;
       releaseTurn();
@@ -827,7 +918,10 @@ void Graph::submit(const RunOptions& options) {
     if (!d.configured) d.configure();
     else d.refresh();
     if (d.prio != d.appliedPrio) {
-      for (auto& x : d.descs) taskSetPriority(x.task, d.prio);
+      for (auto& x : d.descs)
+        if (x.task) taskSetPriority(x.task, d.prio);
+      for (uint64_t t : d.ringTasks)
+        if (t) taskSetPriority(t, d.prio);
       d.appliedPrio = d.prio;
     }
     d.pendingOptions = options;
@@ -872,10 +966,7 @@ void Graph::reset() {
   gate.lock();
   // The failed run cancelled its tasks; free them all (a task still running is cancelled
   // first). The next run allocates and configures new ones (configure()).
-  for (auto& x : d.descs) {
-    taskFree(x.task);
-    x.task = 0;
-  }
+  d.freeTasks();
   d.configured = false;
   d.queued = SIZE_MAX;
   d.broken = false;

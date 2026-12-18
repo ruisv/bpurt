@@ -35,6 +35,15 @@
 //   --bad-strides   ours only, first graph, which must have an image input: strides that break
 //                   a rule, and a buffer too small for the strides set, must be refused with an
 //                   Error, leave the graph as it was, and the graph must still run bit-identically.
+//   --wrap-regions [MiB]
+//                   ours only, first graph (no image inputs): its inputs and outputs placed in
+//                   one external buffer (hbUCPMallocCached) larger than the largest ION region,
+//                   which ION pieces together from several regions (RDK S100 / S100P), near its
+//                   start, middle and end; each placement's outputs must equal a run on the
+//                   graph's own buffers. Size: the largest region + 64 MiB unless given.
+//                   CAUTION: such a buffer takes ION's scatter-gather path and the driver's
+//                   by-handle mapping, the path behind the kernel crashes the board notes record.
+//                   Refuses to start unless run as root on an idle board. Not part of any script.
 //
 // options:
 //   --engine both|own|dnn   both (default): libdnn and ours in this process, libdnn first,
@@ -663,6 +672,7 @@ struct Args {
   int top = -1;   // --prio: the high priority (default: the highest)
   std::vector<std::string> strides;   // image input layouts (--strides, repeatable)
   bool oneBuffer = false;
+  uint64_t wrapMiB = 0;   // --wrap-regions
   Layout layout() const { return {strides.empty() ? std::string() : strides[0], oneBuffer}; }
 };
 
@@ -1137,10 +1147,21 @@ int failMode(const Args& a) {
       hook::failMemAllocation(2);
       g.run();
     }, [&] { return o.scratch->size(); });
-    expectError("first run, the last BPU task refused (" + std::to_string(tasks - 1) + " taken before it)", [&] {
-      hook::failTaskAllocation((uint32_t)tasks);
+    expectError("first run, the last BPU task refused (" + std::to_string(tasks - 1) + " taken before it), and the one per core after it", [&] {
+      hook::failTaskAllocation((uint32_t)tasks, 1000);
       g.run();
     }, outputBytes);
+    {
+      // The board out of task ids for the graph's own: it keeps one per core instead.
+      const uint64_t before = liveTasks();
+      hook::failTaskAllocation((uint32_t)tasks, 1);
+      g.run();
+      hook::failTaskAllocation(0);
+      const uint64_t held = liveTasks() - before;
+      check(graphOutputs(g) == want && held >= 1 && held < tasks + 1,
+            "the last BPU task refused: runs bit-identically on " + std::to_string(held) + " task(s), one per core, instead of " +
+                std::to_string(tasks));
+    }
     g.run();
     check(graphOutputs(g) == want, "the same graph run again: bit-identical");
     g.run();
@@ -1315,9 +1336,70 @@ Args parse(int argc, char** argv) {
     else if (s == "--strides") a.strides.push_back(next());
     else if (s == "--one-buffer") a.oneBuffer = true;
     else if (s == "--bad-strides") a.mode = "bad-strides";
+    else if (s == "--wrap-regions") {
+      a.mode = "wrap-regions";
+      if (i + 1 < argc && argv[i + 1][0] != '-') a.wrapMiB = std::stoull(argv[++i]);
+    }
     else die("unknown option " + s);
   }
   return a;
+}
+
+// --wrap-regions: see the usage at the top.
+int wrapRegionsMode(const Args& a) {
+  const uint64_t MiB = 1ull << 20, GiB = 1ull << 30;
+  const bpurt::BpuMemory m = bpurt::bpuMemory();
+  if (!m.spans_regions) die("--wrap-regions: on this board one allocation cannot span ION regions");
+  if (!m.complete) die("--wrap-regions: run as root, so that every process's BPU memory is counted");
+  if (!m.users.empty()) die("--wrap-regions: other processes hold BPU memory; the board must be idle");
+  const uint64_t size = a.wrapMiB ? a.wrapMiB * MiB : (m.largest_region + 64 * MiB + MiB - 1) / MiB * MiB;
+  if (size <= m.largest_region) die("--wrap-regions: the buffer must be larger than the largest region");
+  auto model = bpurt::Model::open(a.model, gLoad);
+  bpurt::Graph ref(model, a.graphs[0]);
+  const bpurt::GraphInfo& gi = ref.info();
+  for (const auto& t : gi.inputs)
+    if (runTimeStrides(t.strides)) die("--wrap-regions: graph " + a.graphs[0] + " has an image input; take another");
+  if (size + model->imageBytes() + GiB > m.free) die("--wrap-regions: not enough free BPU memory");
+  fillGraphInputs(ref, a.seed);
+  ref.run();
+  const auto want = graphOutputs(ref);
+  uint64_t total = 0;
+  auto room = [](uint64_t off, const bpurt::TensorInfo& t) {
+    const uint64_t al = std::max<uint64_t>(4096, t.alignment);
+    return (off + al - 1) / al * al;
+  };
+  for (const auto& t : gi.inputs) total = room(total, t) + t.buffer_size;
+  for (const auto& t : gi.outputs) total = room(total, t) + t.buffer_size;
+  std::printf("[wrap] largest region %llu MiB; one buffer of %llu MiB, %llu MiB of it for the graph's tensors\n",
+              (unsigned long long)(m.largest_region / MiB), (unsigned long long)(size / MiB), (unsigned long long)(total / MiB + 1));
+  auto big = wrapUcp(size);
+  std::printf("[wrap] mapped: device 0x%llx\n", (unsigned long long)big->deviceAddress());
+  bool ok = true;
+  for (uint64_t start : {uint64_t(0), (size - total) / 2 / GiB * GiB + GiB / 2, (size - total) / 4096 * 4096 - 4096}) {
+    {
+      bpurt::Graph g(model, a.graphs[0]);
+      uint64_t off = start;
+      for (size_t i = 0; i < gi.inputs.size(); ++i) {
+        off = room(off, gi.inputs[i]);
+        std::memcpy(static_cast<uint8_t*>(big->data()) + off, ref.inputData(i), gi.inputs[i].buffer_size);
+        big->clean(off, gi.inputs[i].buffer_size);
+        g.bindInput(i, big, off);
+        off += gi.inputs[i].buffer_size;
+      }
+      for (size_t i = 0; i < gi.outputs.size(); ++i) {
+        off = room(off, gi.outputs[i]);
+        g.bindOutput(i, big, off);
+        off += gi.outputs[i].buffer_size;
+      }
+      g.run();
+      const bool same = graphOutputs(g) == want;
+      ok = ok && same;
+      std::printf("[wrap] tensors from %.1f MiB in: %s\n", start / (double)MiB, same ? "bit-identical" : "DIFFERENT");
+    }
+  }
+  big.reset();   // the graphs are gone: this frees the buffer (hbUCPFree)
+  std::printf("[wrap] %s; now read the kernel log for 'Failed to unmap' and oops lines\n", ok ? "all bit-identical" : "DIFFERENCES FOUND");
+  return ok ? 0 : 1;
 }
 
 int infoMode(const Args& a) {
@@ -1379,6 +1461,7 @@ int main(int argc, char** argv) {
     if (a.mode == "prio") return prioMode(a);
     if (a.mode == "fail") return failMode(a);
     if (a.mode == "bad-strides") return badStridesMode(a);
+    if (a.mode == "wrap-regions") return wrapRegionsMode(a);
     if (a.mode == "fits") {
       // What a load asks for, block by block (see bpurt::LoadOptions).
       const bpurt::detail::HbmFile f(a.model);

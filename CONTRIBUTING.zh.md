@@ -119,6 +119,7 @@ build/bpurt_compare <model.hbm> <graph>[,<graph>...] [mode] [options]
 | `--fail` | 只跑 bpurt：故意让加载和运行失败（文件缺失或截断、图名不存在、由测试钩子让分配失败）；之后什么都不能残留，图还要能逐位一致地运行 |
 | `--fits N` | 能同时分配 N 块模型加载所需大小的内存再加 1 GiB 时以 0 退出（加载大模型前的检查；在锁下运行） |
 | `--bad-strides` | 对图像输入：违反规则的行距、对所设行距来说太小的缓冲都必须被拒绝，并保持图原样 |
+| `--wrap-regions [MiB]` | 只测我们的，图不能有图像输入：第一张图的输入输出放进一块比最大的 ION 区域还大的 UCP 缓冲（由几个区域拼成），分别放在开头、中间和末尾；输出必须与用图自己的缓冲跑的结果相同。这样的缓冲走 ION 的 scatter-gather 路径，这条路径以前让内核崩溃过：要用 root、在空闲的板子上专门去跑，没有任何脚本会跑它 |
 | `--info` | 描述各张图 |
 
 选项：`--engine both|own|dnn`、`--separate`（libdnn 在子进程里跑，用于大到不能装两份的模型）、
@@ -161,6 +162,7 @@ tests/board_test.sh "model.hbm:graph[,graph2]" ...
 |---|---|---|
 | `bpurt_stream_test` | `<model.hbm> [graph] [--frames N]` | 每次启动的每个输出都等于普通 `run()` 的结果；启动按顺序、各用各的缓冲；两个流用不同 Scratch 时互相重叠且结果正确；事件挡住别的流；host 函数在流的线程里按顺序执行；失败会粘住并只报告一次 |
 | `bpurt_anycore_test` | `<model.hbm> [graph] [--runs N]` | 2 × 核数个 `kAnyCore` 图，各有自己的 Scratch，在各自的线程里同时跑 N 次；每个输出都与 0 号核上的参照逐位相同；多核时每个核都用到 |
+| `bpurt_turn_test` | `<a.hbm> <b.hbm> [--secs S] [--timeout MS]` | 两个文件各取第一张图（都编给多个核），各配一个 Scratch，在两个线程里循环跑：先都用优先级 0，再让 B 用 1 和 2；每个输出都与参照逐位相同，没有一次超时；打印每秒运行次数 |
 | `bpurt_reset_test` | `<model.hbm> [graph] [--cycles N]` | 超时远小于图运行时间的一次运行失败，图变成 `broken()`；`reset()` 让它恢复，下一次运行与第一次的输出逐位相同；最后 BPU 内存和任务不变 |
 | `bpurt_opencv_test` | `<带 NV12 输入的 model.hbm>` | `bpurt::cv::mat()` 建的 Mat 及其 ROI 能在所在 Buffer 里找到，内存随最后一个 Mat 释放；把分配器设为默认后 OpenCV 自己建的 Mat 也在 BPU 内存里；OpenCV 把图像转换进绑给图的 Mat，与拷贝像素的输出相同，Y 平面是更宽的帧里的 ROI 时也一样 |
 | `bpurt_kernels_vs_stock` | `[--time]` | 每个 CPU 核与厂商自己的核在同样的张量上对比，填充区也一样；必须拒绝的情形确实被拒绝；越界的索引抛出异常。`--time` 附上每个的时间（3 次取最小；不在锁下，仅供参考） |

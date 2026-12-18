@@ -32,7 +32,7 @@ struct Registry {
   hb_bpu_core_t all{};
   bool atexitSet = false;
   bool released = false;
-  uint32_t failMemIn = 0, failTaskIn = 0;   // test hooks, see bpu.h
+  uint32_t failMemIn = 0, failTaskIn = 0, failTaskCount = 0;   // test hooks, see bpu.h
 };
 
 Registry& reg() {
@@ -224,22 +224,38 @@ uint32_t coreCount() {
 
 int32_t corePhysical(uint32_t core) { return hb_bpu_core_phy_idx(core); }
 
-uint64_t taskAlloc() {
+uint64_t taskTryAlloc(int* code) {
   Registry& r = reg();
   bool fail = false;
   {
     std::lock_guard<std::mutex> l(r.mu);
     ensureLive(r);
     ensureAtexit(r);
-    fail = r.failTaskIn && --r.failTaskIn == 0;
+    if (r.failTaskIn && --r.failTaskIn == 0) {
+      fail = true;
+      if (r.failTaskCount > 1) {   // the next ones fail too
+        --r.failTaskCount;
+        r.failTaskIn = 1;
+      }
+    }
   }
   hb_bpu_task_t t{};
   const int rc = fail ? BPU_NOMEM : hb_bpu_task_alloc(&t, TASK_TYPE_TRIG_TASK);
-  // The task ids behind this are shared by every process on the board (about a thousand).
-  if (rc != BPU_OK) throw Error("hb_bpu_task_alloc failed (" + std::to_string(rc) + "): the board may be out of BPU task ids");
+  if (code) *code = rc;
+  if (rc != BPU_OK) return 0;
   std::lock_guard<std::mutex> l(r.mu);
   r.tasks.insert(t.opaque);
   return t.opaque;
+}
+
+uint64_t taskAlloc() {
+  int rc = 0;
+  const uint64_t t = taskTryAlloc(&rc);
+  // The task ids behind this are shared by every process on the board: 1022 of them.
+  if (!t)
+    throw Error("hb_bpu_task_alloc failed (" + std::to_string(rc) + "): the board is likely out of BPU task ids (1022 "
+                "for every process on it; this process holds " + std::to_string(liveTasks()) + ")");
+  return t;
 }
 
 void taskFree(uint64_t task) {
@@ -316,10 +332,11 @@ void failMemAllocation(uint32_t n) {
   std::lock_guard<std::mutex> l(r.mu);
   r.failMemIn = n;
 }
-void failTaskAllocation(uint32_t n) {
+void failTaskAllocation(uint32_t n, uint32_t count) {
   Registry& r = reg();
   std::lock_guard<std::mutex> l(r.mu);
   r.failTaskIn = n;
+  r.failTaskCount = n ? count : 0;
 }
 
 bool released() {

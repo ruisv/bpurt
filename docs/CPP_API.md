@@ -140,7 +140,7 @@ const char* dtypeName(DType t);  // "s4x2", "s8", "u8", "bool", "s16", "u16", "f
 | `dtype` | `DType` | element type |
 | `dims` | `std::vector<int64_t>` | shape |
 | `strides` | `std::vector<int64_t>` | bytes from one index to the next, per dimension; `-1` where the caller gives the stride at run time (the row and batch strides of an image plane, see [Image inputs](#image-inputs)) |
-| `byte_size` | `uint64_t` | bytes from the first element to the end of the last |
+| `byte_size` | `uint64_t` | the tensor's size as its type gives it: first element to the end of the last, rounded up (to 256 bytes in the files seen), never past its memory space |
 | `buffer_size` | `uint64_t` | bytes a buffer bound to this tensor must hold (strides given at run time: at the tightest allowed) |
 | `offset` | `uint64_t` | where the tensor starts inside that buffer |
 | `alignment` | `uint64_t` | the boundary the bound memory (buffer + binding offset) must start on, as the file asks; strides given at run time are multiples of it too |
@@ -438,8 +438,9 @@ uint32_t priority() const;
 
 The libbpu task priority, applied from the next `run()`: 0 is the lowest, larger values are taken from
 the queue first. The driver keeps 8 levels and the hardware 3, so values above 2 do not overtake 2
-inside the BPU. A node compiled for several cores never overtakes another such node of this process:
-it waits for it to finish (two of them overlapping at different priorities could wait for each other
+inside the BPU. Nodes compiled for several cores, of graphs on different Scratches, may be on the BPU
+together when they run at one priority; one at another priority waits until this process has none in
+flight, and never overtakes them (two overlapping at different priorities could wait for each other
 forever).
 
 ## Image inputs
@@ -802,6 +803,7 @@ hbDNN holds.
 | `BPURT_TRACE_MAX=n` | the most events a trace records (default 2,000,000) |
 | `BPURT_CPU_THREADS=n` | threads for CPU nodes when `GraphOptions::cpu_threads` is 0 (at most 16) |
 | `BPURT_REFUSE=a.hbm:b.hbm` | refuse the files listed (compared by real path), with the reason "listed in BPURT_REFUSE": a program's way around a file bpurt cannot run (the vendor runtime, say) can then be tested with any model |
+| `BPURT_TASK_RING=1` | every graph holds one BPU task per core, pointed at each node's descriptor as the node is submitted, instead of one per node and core: fewer of the board's 1022 task ids held (they are shared by every process, and libdnn takes all of a graph's for each run), about 9 µs more per node and core. Unset, a graph falls back to it by itself when the board has too few ids left |
 
 ## Command-line tools
 

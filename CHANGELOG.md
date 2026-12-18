@@ -14,6 +14,48 @@ version may change the ABI: the library's soname carries major and minor (`libbp
 
 ## [Unreleased]
 
+### Added
+- **A graph that needs more BPU task ids than the board has left still runs.** Every BPU node
+  keeps a libbpu task for each core it runs on, configured once. The ids behind tasks are 1022
+  for every process on a board, and a graph compiled for four cores with many nodes takes
+  hundreds of them (the S600 Qwen3.5-4B prefill takes 868). When the board has too few left, or
+  the graph alone needs more than 1022, the graph now keeps one task per core instead and points
+  it at each node's descriptor as the node is submitted; a graph has one node on the BPU at a
+  time. `BPURT_TASK_RING=1` makes every graph do that, which leaves ids to other programs: libdnn
+  takes every task of a graph for each of its runs, and fails when the ids are gone. Outputs are
+  the same bit for bit; each node costs about 9 µs more per core.
+  - On an S600, segment probes with 301 BPU nodes compiled for four cores (1,204 tasks) and with
+    1,101 one-core nodes, which libdnn cannot run, run on 4 and 1 tasks, with the same outputs on
+    every run. The one with 251 four-core nodes (1,004 tasks) gives libdnn's outputs both ways,
+    in 57.8 ms with a task per node and core and in 66.7 ms with one per core (medians).
+  - With the ring forced, every multi-core SPU sample and every one-core one on each core gives
+    the simulator's outputs; on an S100P, the Qwen3.5-0.8B and 2B prefills (199 nodes) take
+    169.4 → 171.2 ms and 192.2 → 193.9 ms.
+  - When a task cannot be had at all, the error now says how many this process holds.
+- `bpurt_turn_test` (two multi-core graphs from two threads, at one priority and at two), and
+  `bpurt_compare --wrap-regions` (inputs and outputs in one external buffer larger than an ION
+  region; no script runs it, see CONTRIBUTING).
+
+### Changed
+- **Nodes compiled for several cores overlap within a process when they run at one priority.** A
+  process had them one at a time, because two that overlap at different priorities can wait for
+  each other forever. At one priority they cannot: each node's tasks reach all its cores with no
+  other node's in between, and every core takes them in that order (on an S600 about 850
+  interleavings at one priority, none stuck). Nodes at different priorities still go one at a
+  time, first come, first served. Two four-core graphs looping in two threads on an S600 (TopK
+  over 256 rows, and a single TopK): 168.6 → 180.3 runs/s each; a four-core and a two-core one:
+  95.0 → 101.4; every output right and no timeout.
+
+### Fixed
+- **An output whose memory space holds its elements but not its type's rounding runs.** TopK 900
+  of 4096 compiled for two or four cores (f32 [1,900], 3,600 bytes) gets an output space of
+  3,712 bytes while its type, rounded to 256, says 3,840, and bpurt refused the file. Only the
+  elements must fit now, and `TensorInfo::byte_size` is then what the space holds from the
+  tensor on. On an S600 the three of the four builds that libdnn runs the same way every time
+  give the simulator's outputs on 30 runs out of 30 and libdnn's bit for bit, with descriptors
+  byte-identical to the vendor runtime's; the fourth (toolchain 4.4.8, four cores) gives
+  different outputs from run to run on libdnn too, as on bpurt: a race in that compiled file.
+
 ## [0.2.1] — 2026-12-18
 
 Files from toolchain 4.7.5 that put Sort on the CPU, and nodes that call SPU code on an S600 —

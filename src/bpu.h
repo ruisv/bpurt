@@ -57,6 +57,9 @@ int32_t corePhysical(uint32_t core);   // the hardware index behind a core index
 
 // libbpu tasks. A task is configured once and then submitted any number of times.
 uint64_t taskAlloc();
+// The same without throwing: 0 when the driver refused (its code in *code), e.g. when every
+// task id on the board is taken.
+uint64_t taskTryAlloc(int* code = nullptr);
 void taskFree(uint64_t task);    // cancels it first if it may still be queued
 void taskConfigure(uint64_t task, uint64_t descVa, uint32_t descSize);
 void taskSetPriority(uint64_t task, uint32_t prio);
@@ -89,7 +92,7 @@ uint64_t liveTasks();
 // 0 disarms. Running the board out of memory for real is not an option: when the kernel's
 // scatter-gather ION allocator fails with nothing left, it has been seen to oops.
 void failMemAllocation(uint32_t n);
-void failTaskAllocation(uint32_t n);
+void failTaskAllocation(uint32_t n, uint32_t count = 1);   // `count` allocations in a row from the n-th
 bool released();           // shutdown() has run
 void releaseAll();         // shutdown()
 

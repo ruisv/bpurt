@@ -80,7 +80,9 @@ struct TensorInfo {
   /// Bytes from one index to the next, per dimension; -1 where the caller gives the stride
   /// at run time (the row and batch strides of an image plane, see Graph::setInputStrides).
   std::vector<int64_t> strides;
-  uint64_t byte_size = 0;         ///< bytes from the first element to the end of the last
+  uint64_t byte_size = 0;         ///< the tensor's size as its type gives it: from the first element
+                                  ///< to the end of the last, rounded up (to 256 bytes in the files
+                                  ///< seen), but never past its memory space
   uint64_t buffer_size = 0;       ///< bytes a buffer bound to this tensor must hold
                                   ///< (strides given at run time: at the tightest allowed)
   uint64_t offset = 0;            ///< where the tensor starts inside that buffer
@@ -353,9 +355,10 @@ class Graph {
 
   /// libbpu task priority, applied from the next run(): 0 is the lowest, larger values
   /// are taken from the queue first. The driver keeps 8 levels and the hardware 3, so
-  /// values above 2 do not overtake 2 inside the BPU. A node compiled for several cores
-  /// never overtakes another such node of this process: it waits for it to finish (two of
-  /// them overlapping at different priorities can wait for each other forever).
+  /// values above 2 do not overtake 2 inside the BPU. Nodes compiled for several cores, of
+  /// graphs on different Scratches, may be on the BPU together when they run at one priority;
+  /// one at another priority waits until this process has none in flight, and never
+  /// overtakes them (two overlapping at different priorities can wait for each other forever).
   void setPriority(uint32_t priority);
   uint32_t priority() const;
 

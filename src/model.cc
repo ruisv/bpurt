@@ -311,10 +311,27 @@ Plan analyze(const HbmFile& f, uint32_t gi) {
     if (slot >= 0 && p.slots[slot].image) refuse("tensor " + v.name + " lies in an image memory space but is no image plane");
     for (size_t k = 0; k < t.dims.size(); ++k)
       if (t.dims[k] == kDynamic || t.strides[k] == kDynamic) refuse("tensor " + v.name + " has a dynamic shape or stride");
-    if (slot < 0 || p.slots[slot].kind != (input ? kMsInput : kMsOutput))
+    if (slot < 0 || p.slots[slot].kind != (input ? kMsInput : kMsOutput)) {
       refuse("tensor " + v.name + " is not in an " + (input ? "input" : "output") + " memory space");
-    else if (t.offset + t.byte_size > t.buffer_size)
+      return t;
+    }
+    // The type's size is the elements' extent rounded up (to 256 bytes in the files seen). A
+    // graph compiled for several cores can give the tensor a memory space that holds every
+    // element but not that rounding: TopK 900 of 4096, f32 [1,900], is 3600 bytes, its type
+    // says 3840 and its space is 3712. Only the elements have to fit; the size reported is
+    // then what the space holds from the tensor on.
+    uint64_t span = dtypeSize(t.dtype);
+    bool dynamic = false;
+    for (size_t k = 0; k < t.dims.size(); ++k) {
+      if (t.dims[k] == kDynamic || t.strides[k] == kDynamic) { dynamic = true; break; }
+      if (t.dims[k] <= 0) { span = 0; break; }
+      span += (uint64_t)(t.dims[k] - 1) * (uint64_t)t.strides[k];
+    }
+    if (dynamic) return t;   // refused above
+    if (t.offset > t.buffer_size || span > t.buffer_size - t.offset)
       refuse("tensor " + v.name + " extends past its memory space");
+    else if (t.byte_size > t.buffer_size - t.offset)
+      t.byte_size = t.buffer_size - t.offset;
     return t;
   };
   for (uint32_t vi : g.inputs) info.inputs.push_back(tensor(vi, true));

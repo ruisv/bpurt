@@ -123,6 +123,7 @@ build/bpurt_compare <model.hbm> <graph>[,<graph>...] [mode] [options]
 | `--fail` | ours only: loading and running made to fail (missing or truncated file, unknown graph, allocations made to fail by test hooks); nothing may stay held, and the graph must still run bit-identically |
 | `--fits N` | exit 0 when N blocks the size of the model's load plus 1 GiB can be allocated together (a check before loading a large model; run it under the lock) |
 | `--bad-strides` | for an image input: strides that break a rule, and a buffer too small for them, must be refused and leave the graph as it was |
+| `--wrap-regions [MiB]` | ours only, no image inputs: the first graph's inputs and outputs in one UCP buffer larger than the largest ION region (pieced together from several), near its start, middle and end; outputs must equal a run on the graph's own buffers. Such a buffer takes ION's scatter-gather path, which has crashed the kernel before: as root, on an idle board, and on purpose only — no script runs it |
 | `--info` | describe the graphs |
 
 Options: `--engine both|own|dnn`, `--separate` (libdnn in a child process, for models too large to
@@ -167,6 +168,7 @@ The last line says `all bit-identical, all checks passed`, and the exit status i
 |---|---|---|
 | `bpurt_stream_test` | `<model.hbm> [graph] [--frames N]` | every output of every launch equals a plain `run()`; launches in order with their own buffers; two streams on separate Scratches overlap and stay correct; events hold other streams; host functions in order on the stream's thread; failures sticky and reported once |
 | `bpurt_anycore_test` | `<model.hbm> [graph] [--runs N]` | 2 × cores `kAnyCore` graphs, each with its own Scratch, run N times from their own threads at once; every output equals a core-0 reference bit for bit; with several cores every core is used |
+| `bpurt_turn_test` | `<a.hbm> <b.hbm> [--secs S] [--timeout MS]` | the first graph of each file (both compiled for several cores), each with its own Scratch, looping in two threads: both at priority 0, then B at 1 and at 2; every output equals a reference bit for bit and no run times out; prints the runs per second |
 | `bpurt_reset_test` | `<model.hbm> [graph] [--cycles N]` | a run with a timeout far below the graph's time fails, leaves the graph `broken()`; `reset()` takes it back and the next run gives the first outputs bit for bit; BPU memory and tasks unchanged at the end |
 | `bpurt_opencv_test` | `<model.hbm with an NV12 input>` | Mats from `bpurt::cv::mat()` and their ROIs found in their Buffer, memory released with the last Mat; OpenCV's own Mats in BPU memory with the allocator as default; an image converted by OpenCV into Mats bound to the graph gives the outputs of copied pixels, also with the Y plane a ROI of a wider frame |
 | `bpurt_kernels_vs_stock` | `[--time]` | every CPU kernel against the vendor's own on the same tensors, padding included; cases that must be refused are refused; out-of-range indices throw. `--time` adds the time of each (min of 3; not under the lock, so indicative) |

@@ -145,7 +145,7 @@ m = bpurt.Model.open(path, one_block_max=1 << 30)
 | `dtype` | `str` | 元素类型，用 bpurt 的名字（`"f32"`、`"s16"`……见[约定](#约定)） |
 | `dims` | `list[int]` | 形状 |
 | `strides` | `list[int]` | 每一维相邻两个下标之间的字节数；`-1` 表示由调用方在运行时给（见[图像输入](#图像输入运行时给行距)） |
-| `byte_size` | `int` | 从第一个元素到最后一个元素末尾的字节数 |
+| `byte_size` | `int` | 类型给出的张量大小：从第一个元素到最后一个元素末尾，向上取整（见过的文件里取到 256 字节），但不超出它的内存空间 |
 | `buffer_size` | `int` | 绑定到这个张量的缓冲至少要有的字节数（运行时给行距的，按允许的最紧行距算） |
 | `offset` | `int` | 张量在这个缓冲里的起点 |
 | `alignment` | `int` | 绑定的内存必须从哪个边界开始；运行时给的行距也必须是它的倍数 |
@@ -450,7 +450,8 @@ Chrome trace 事件格式的时间线，用 Perfetto（ui.perfetto.dev）或 chr
 
 - **`Graph.priority`**（可读可写；也可以 `Graph(priority=...)`）—— libbpu 任务优先级，从下一次运行起
   生效：0 最低，值大的先从队列里取。驱动有 8 级，硬件有 3 级，所以在 BPU 内部大于 2 的值不会超过 2。
-  编给多个核的节点永远不会超过本进程里另一个同样的节点。
+  编给多个核的节点，只要属于用不同 `Scratch` 的图、优先级相同，就可以同时在 BPU 上；优先级不同的那个
+  要等本进程没有这样的节点在跑，并且永远不会超过它们。
 - **`bpurt.priority_from_ucp(ucp_priority) -> int`** —— hobot UCP 优先级（0..255）对应的 libbpu 优先级，
   与 libdnn 的映射相同：255 → 2，254 → 1，更低的 → 0。
 
@@ -462,6 +463,7 @@ Chrome trace 事件格式的时间线，用 Perfetto（ui.perfetto.dev）或 chr
 | `BPURT_TRACE_MAX=n` | 时间线最多记多少个事件（默认 2,000,000，超出时在文件里注明） |
 | `BPURT_CPU_THREADS=n` | `cpu_threads` 为 0 时 CPU 节点的线程数（最多 16） |
 | `BPURT_REFUSE=a.hbm:b.hbm` | 把列出的文件（按真实路径）当作不能运行，原因写 "listed in BPURT_REFUSE"，用来测试程序在 bpurt 不能跑某个文件时的退路 |
+| `BPURT_TASK_RING=1` | 每张图只占每个核一个 BPU 任务，而不是每个节点每个核一个：全板 1022 个任务 ID 占得少，每个节点每个核多约 9 µs。不设时，任务 ID 不够的图会自己改用这种方式 |
 
 ## Python 包没有的东西
 

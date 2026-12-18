@@ -390,6 +390,7 @@ can crash the kernel.
 | `BPURT_TRACE_MAX=n` | the most events a timeline records (default 2,000,000; noted in the file when reached) |
 | `BPURT_CPU_THREADS=n` | threads for CPU nodes, the caller included (at most 16); `GraphOptions::cpu_threads` comes first |
 | `BPURT_REFUSE=a.hbm:b.hbm` | refuse the files listed (compared by real path), to test how a program copes with a file bpurt cannot run |
+| `BPURT_TASK_RING=1` | every graph holds one BPU task per core and points it at each node's descriptor as the node is submitted: fewer task ids held (1022 on a board, shared by every process), about 9 µs more per node and core. Unset, each node keeps a task of its own, and a graph falls back to this when the board has too few ids left |
 
 ## What it runs
 
@@ -565,6 +566,7 @@ All on the board. The acceptance line: byte for byte what the vendor runtime, li
 | `tests/board_test.sh` | the above over a set of models |
 | `bpurt_stream_test` | streams and events give what plain runs give; ordering, cross-stream waits, failure propagation |
 | `bpurt_anycore_test` | `kAnyCore` graphs run from several threads at once, every output bit-identical to a core-0 reference; on a board with several cores every core is used |
+| `bpurt_turn_test` | two graphs compiled for several cores run from two threads at once, at one priority and at two; every output bit-identical to a reference, no timeout |
 | `bpurt_reset_test` | a run made to fail with a timeout; after `reset()` the outputs are bit-identical to before and memory is unchanged |
 | `bpurt_opencv_test` | `cv::Mat` in BPU memory: allocation, ROIs, pixels written in place by OpenCV and bound to a graph, bit-identical to copied pixels |
 | `bpurt_kernels_vs_stock` | the CPU kernels against the vendor's, called directly (needs the vendor's CPU kernel headers) |
