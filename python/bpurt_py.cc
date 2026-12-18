@@ -497,4 +497,78 @@ NB_MODULE(_bpurt, m) {
   m.def("tracing", &bpurt::tracing);
   m.def("allocated_bytes", &bpurt::allocatedBytes, "BPU memory this process holds through bpurt");
   m.def("priority_from_ucp", &bpurt::priorityFromUcp, "ucp_priority"_a);
+
+  // ---------------------------------------------------------------- bpurt::ops (bpurt/ops.py)
+  using S8Matrix = nb::ndarray<const int8_t, nb::ndim<2>, nb::device::cpu>;
+  using S32Matrix = nb::ndarray<int32_t, nb::ndim<2>, nb::device::cpu>;
+  m.def(
+      "_gemm_s8s32",
+      [](S8Matrix a, S8Matrix b, S32Matrix c, const std::string& device, int threads) {
+        const int64_t M = int64_t(a.shape(0)), K = int64_t(a.shape(1)), N = int64_t(b.shape(1));
+        if (int64_t(b.shape(0)) != K) throw nb::value_error("a is M x K and b K x N: their K differ");
+        if (int64_t(c.shape(0)) != M || int64_t(c.shape(1)) != N) throw nb::value_error("out must be M x N");
+        for (int64_t st : {int64_t(a.stride(1)), int64_t(b.stride(1)), int64_t(c.stride(1))})
+          if (st != 1) throw nb::value_error("rows must be contiguous (the last axis of stride 1)");
+        bpurt::ops::GemmOptions o;
+        o.cpu_threads = threads;
+        if (device == "bpu") o.device = bpurt::ops::Device::Bpu;
+        else if (device == "cpu") o.device = bpurt::ops::Device::Cpu;
+        else if (device != "auto") throw nb::value_error("device is 'auto', 'bpu' or 'cpu'");
+        const int64_t lda = M > 1 ? int64_t(a.stride(0)) : K, ldb = K > 1 ? int64_t(b.stride(0)) : N;
+        const int64_t ldc = M > 1 ? int64_t(c.stride(0)) : N;
+        nb::gil_scoped_release r;
+        bpurt::ops::gemmS8S32(M, N, K, a.data(), lda, b.data(), ldb, c.data(), ldc, o);
+      },
+      "a"_a, "b"_a, "out"_a, "device"_a = "auto", "threads"_a = 0);
+  auto devName = [](bpurt::ops::Device d) {
+    return d == bpurt::ops::Device::Bpu ? "bpu" : d == bpurt::ops::Device::Cpu ? "cpu" : "auto";
+  };
+  m.def("_gemm_last", [devName] {
+    const auto& r = bpurt::ops::lastGemm();
+    nb::dict d;
+    d["device"] = devName(r.device);
+    d["tile"] = r.tile;
+    d["launches"] = r.launches;
+    d["estimate_ms"] = r.estimate_ms;
+    d["total_ms"] = r.total_ms;
+    d["bpu_ms"] = r.bpu_ms;
+    d["stage_ms"] = r.stage_ms;
+    d["store_ms"] = r.store_ms;
+    d["wait_ms"] = r.wait_ms;
+    return d;
+  });
+  m.def("_gemm_kernels", [] {
+    const auto& k = bpurt::ops::gemmKernels();
+    nb::dict d;
+    d["found"] = k.found;
+    d["path"] = k.path;
+    d["march"] = k.march;
+    d["why_not"] = k.why_not;
+    d["bytes"] = k.bytes;
+    nb::list tiles;
+    for (const auto& t : k.tiles) {
+      nb::dict e;
+      e["graph"] = t.graph;
+      e["m"] = t.m;
+      e["k"] = t.k;
+      e["n"] = t.n;
+      e["ms"] = t.ms;
+      tiles.append(e);
+    }
+    d["tiles"] = tiles;
+    return d;
+  });
+  m.def(
+      "_gemm_estimate",
+      [](int64_t M, int64_t K, int64_t N, int threads) {
+        const auto e = bpurt::ops::estimateGemm(M, N, K, threads);
+        nb::dict d;
+        d["bpu_ms"] = e.bpu_ms;
+        d["cpu_ms"] = e.cpu_ms;
+        d["tile"] = e.tile;
+        d["launches"] = e.launches;
+        return d;
+      },
+      "m"_a, "k"_a, "n"_a, "threads"_a = 0);
+  m.def("_gemm_release_buffers", &bpurt::ops::releaseGemmBuffers);
 }

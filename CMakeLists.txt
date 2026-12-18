@@ -42,6 +42,9 @@ if(NOT (BPURT_BPU_INCLUDE AND BPURT_BPU_LIB))
   return()
 endif()
 
+# The kernel packs of bpurt::ops that are present (ops/gemm_<march>.hbm + .json).
+file(GLOB BPURT_OPS_FILES "${CMAKE_CURRENT_SOURCE_DIR}/ops/gemm_*.hbm" "${CMAKE_CURRENT_SOURCE_DIR}/ops/gemm_*.json")
+
 # ── bpurt — the runtime ──
 # A shared library on purpose: a process must hold one copy of it. The copy owns the BPU core
 # handle, the record of every BPU allocation (released at exit) and the turn-taking between
@@ -49,7 +52,8 @@ endif()
 # one) would each think they are alone.
 add_library(bpurt SHARED
   src/hbm_file.cc src/descriptor.cc src/bpu.cc src/model.cc src/graph.cc src/image.cc
-  src/cpu_kernels.cc src/cpu_nn.cc src/cpu_sort.cc src/cpu_nodes.cc src/stream.cc src/trace.cc src/status.cc)
+  src/cpu_kernels.cc src/cpu_nn.cc src/cpu_sort.cc src/cpu_nodes.cc src/stream.cc src/trace.cc src/status.cc
+  src/ops_gemm.cc src/ops_cpu.cc)
 add_library(bpurt::bpurt ALIAS bpurt)
 set_target_properties(bpurt PROPERTIES VERSION ${PROJECT_VERSION} SOVERSION ${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR})
 target_include_directories(bpurt PUBLIC
@@ -59,12 +63,14 @@ target_include_directories(bpurt PUBLIC
 target_include_directories(bpurt PRIVATE src)
 target_include_directories(bpurt SYSTEM PRIVATE "${BPURT_BPU_INCLUDE}")
 target_sources(bpurt PRIVATE src/spu.cc)   # nodes that call code on the SPU
-target_link_libraries(bpurt PRIVATE "${BPURT_BPU_LIB}" PUBLIC Threads::Threads)
+target_link_libraries(bpurt PRIVATE "${BPURT_BPU_LIB}" ${CMAKE_DL_LIBS} PUBLIC Threads::Threads)
 # The vendor's CPU kernels round every multiply and add on its own; a fused multiply-add
 # would round once and change the last bit (src/cpu_kernels.h).
 set_source_files_properties(src/cpu_kernels.cc src/cpu_sort.cc PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
 # cpu_nn.cc also uses the f16 conversions and the int8 dot product of the boards' Cortex-A78AE.
 set_source_files_properties(src/cpu_nn.cc PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-march=armv8.2-a+fp16+dotprod")
+# The int8 GEMM of bpurt::ops on the CPU is built on the same int8 dot product.
+set_source_files_properties(src/ops_cpu.cc PROPERTIES COMPILE_OPTIONS "-march=armv8.2-a+dotprod")
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
   target_compile_options(bpurt PRIVATE -O3 -march=armv8.2-a)
 endif()
@@ -95,6 +101,10 @@ if(BPURT_BUILD_TESTS)
   # two multi-core graphs from two threads, at one priority and at two (tests/turn_test.cc)
   add_executable(bpurt_turn_test tests/turn_test.cc)
   target_link_libraries(bpurt_turn_test PRIVATE bpurt Threads::Threads)
+  # bpurt::ops: the int8 GEMM on both devices against a plain reference, and its timing
+  # (tests/ops_test.cc)
+  add_executable(bpurt_ops_test tests/ops_test.cc)
+  target_link_libraries(bpurt_ops_test PRIVATE bpurt Threads::Threads)
   # a graph taken back into use after a run failed on the BPU (tests/reset_test.cc)
   add_executable(bpurt_reset_test tests/reset_test.cc)
   target_link_libraries(bpurt_reset_test PRIVATE bpurt)
@@ -160,15 +170,20 @@ if(BPURT_BUILD_PYTHON)
     add_custom_command(TARGET _bpurt POST_BUILD
       COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/python/bpurt"
       COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:_bpurt> "${CMAKE_CURRENT_BINARY_DIR}/python/bpurt/")
-    add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/python/bpurt/__init__.py"
-      COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/python/bpurt"
-      COMMAND ${CMAKE_COMMAND} -E copy "${CMAKE_CURRENT_SOURCE_DIR}/python/bpurt/__init__.py"
-              "${CMAKE_CURRENT_BINARY_DIR}/python/bpurt/__init__.py"
-      DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/python/bpurt/__init__.py")
-    add_custom_target(bpurt_python_package ALL DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/python/bpurt/__init__.py")
+    set(BPURT_PY_FILES __init__.py ops.py)
+    set(_bpurt_py_out "")
+    foreach(f ${BPURT_PY_FILES})
+      add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/python/bpurt/${f}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/python/bpurt"
+        COMMAND ${CMAKE_COMMAND} -E copy "${CMAKE_CURRENT_SOURCE_DIR}/python/bpurt/${f}"
+                "${CMAKE_CURRENT_BINARY_DIR}/python/bpurt/${f}"
+        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/python/bpurt/${f}")
+      list(APPEND _bpurt_py_out "${CMAKE_CURRENT_BINARY_DIR}/python/bpurt/${f}")
+    endforeach()
+    add_custom_target(bpurt_python_package ALL DEPENDS ${_bpurt_py_out})
     set(BPURT_SITE_DIR "${CMAKE_INSTALL_LIBDIR}/python${Python_VERSION_MAJOR}.${Python_VERSION_MINOR}/site-packages")
     install(TARGETS _bpurt LIBRARY DESTINATION "${BPURT_SITE_DIR}/bpurt")
-    install(FILES python/bpurt/__init__.py DESTINATION "${BPURT_SITE_DIR}/bpurt")
+    install(FILES python/bpurt/__init__.py python/bpurt/ops.py DESTINATION "${BPURT_SITE_DIR}/bpurt")
   else()
     message(STATUS "bpurt: Python package skipped (no Python with nanobind)")
   endif()
@@ -177,6 +192,9 @@ endif()
 # ── install: headers, library, CMake package (find_package(bpurt)), pkg-config ──
 set(BPURT_CMAKE_DIR ${CMAKE_INSTALL_LIBDIR}/cmake/bpurt)
 install(DIRECTORY include/bpurt DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+# The BPU kernel packs of bpurt::ops (ops/, built by tools/ops/gen_gemm.py on the convert host):
+# <prefix>/share/bpurt/ops, where the library looks for them.
+install(FILES ${BPURT_OPS_FILES} DESTINATION ${CMAKE_INSTALL_DATADIR}/bpurt/ops)
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/include/bpurt/version.h" DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/bpurt)
 install(TARGETS bpurt EXPORT bpurtTargets
   LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}

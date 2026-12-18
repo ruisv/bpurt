@@ -296,3 +296,104 @@ def test_opencv_writes_in_place():
     assert out.__array_interface__["data"][0] == dst.__array_interface__["data"][0]   # written in place
     assert np.array_equal(dst, cv2.resize(src, (640, 480)))
     bpurt.buffer_of(out)
+
+
+# ---------------------------------------------------------------- bpurt.ops
+
+def _ref(a, b):
+    return (a.astype(np.int64) @ b.astype(np.int64)).astype(np.uint64).astype(np.uint32).view(np.int32)
+
+
+@pytest.mark.parametrize("m,k,n", [(1, 1, 1), (7, 13, 5), (300, 777, 129), (512, 512, 512), (513, 2100, 640),
+                                   (64, 9000, 64)])
+@pytest.mark.parametrize("device", ["cpu", "bpu", "auto"])
+def test_gemm_s8_exact(m, k, n, device):
+    if device == "bpu" and not bpurt.ops.kernels()["found"]:
+        with pytest.raises(bpurt.Error):
+            bpurt.ops.gemm_s8(np.ones((m, k), np.int8), np.ones((k, n), np.int8), device="bpu")
+        return
+    rng = np.random.default_rng(m * 7 + k * 3 + n)
+    a = rng.integers(-128, 128, (m, k), dtype=np.int8)
+    b = rng.integers(-128, 128, (k, n), dtype=np.int8)
+    c = bpurt.ops.gemm_s8(a, b, device=device)
+    assert c.dtype == np.int32 and c.shape == (m, n)
+    np.testing.assert_array_equal(c, _ref(a, b))
+    last = bpurt.ops.last()
+    if device != "auto":
+        assert last["device"] == device
+    assert last["total_ms"] > 0
+
+
+def test_gemm_s8_layouts_and_out():
+    rng = np.random.default_rng(5)
+    big = rng.integers(-128, 128, (700, 1300), dtype=np.int8)
+    a = big[:600, 3:1003]                 # rows with a stride wider than the row
+    b = rng.integers(-128, 128, (1000, 900), dtype=np.int8)[:, ::-1]   # reversed columns: copied
+    out = np.zeros((600, 900 + 16), np.int32)[:, :900]
+    for device in ("cpu",) + (("bpu",) if bpurt.ops.kernels()["found"] else ()):
+        out[:] = 0
+        r = bpurt.ops.gemm_s8(a, b, out=out, device=device)
+        assert r is out
+        np.testing.assert_array_equal(out, _ref(a, np.ascontiguousarray(b)))
+    with pytest.raises(TypeError):
+        bpurt.ops.gemm_s8(a.astype(np.int16), b)
+    with pytest.raises(ValueError):
+        bpurt.ops.gemm_s8(a, b[:10])
+
+
+def test_gemm_s8_in_bpu_memory():
+    rng = np.random.default_rng(6)
+    a = bpurt.empty((1024, 1024), np.int8)
+    b = bpurt.empty((1024, 1024), np.int8)
+    a[:] = rng.integers(-128, 128, a.shape, dtype=np.int8)
+    b[:] = rng.integers(-128, 128, b.shape, dtype=np.int8)
+    c = bpurt.empty((1024, 1024), np.int32)
+    bpurt.ops.gemm_s8(a, b, out=c)
+    np.testing.assert_array_equal(c, _ref(a, b))
+
+
+def test_gemm_s8_estimate_and_kernels():
+    k = bpurt.ops.kernels()
+    assert set(k) >= {"found", "path", "march", "why_not", "bytes", "tiles"}
+    e = bpurt.ops.estimate(2048, 2048, 2048)
+    assert e["cpu_ms"] > 0
+    if k["found"]:
+        assert e["bpu_ms"] < e["cpu_ms"] and e["tile"].startswith("gemm_s8s32_") and e["launches"] >= 1
+        assert bpurt.ops.estimate(64, 64, 64)["cpu_ms"] < bpurt.ops.estimate(64, 64, 64)["bpu_ms"]
+    else:
+        assert k["why_not"] and e["bpu_ms"] == float("inf")
+
+
+def test_gemm_s8_threads_at_once():
+    rng = np.random.default_rng(8)
+    pairs = [(rng.integers(-128, 128, (700, 800), dtype=np.int8), rng.integers(-128, 128, (800, 600), dtype=np.int8))
+             for _ in range(4)]
+    results = [None] * 8
+    errors = []
+
+    def work(i):
+        try:
+            a, b = pairs[i % 4]
+            results[i] = bpurt.ops.gemm_s8(a, b, device="bpu" if bpurt.ops.kernels()["found"] and i % 2 else "cpu")
+        except Exception as e:    # pragma: no cover - reported below
+            errors.append(e)
+
+    ts = [threading.Thread(target=work, args=(i,)) for i in range(8)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    assert not errors
+    for i in range(8):
+        a, b = pairs[i % 4]
+        np.testing.assert_array_equal(results[i], _ref(a, b))
+
+
+def test_gemm_s8_after_release_buffers():
+    rng = np.random.default_rng(9)
+    a = rng.integers(-128, 128, (900, 1100), dtype=np.int8)
+    b = rng.integers(-128, 128, (1100, 1300), dtype=np.int8)
+    want = _ref(a, b)
+    for _ in range(2):
+        np.testing.assert_array_equal(bpurt.ops.gemm_s8(a, b), want)
+        bpurt.ops.release_buffers()
+    if bpurt.ops.kernels()["found"]:
+        np.testing.assert_array_equal(bpurt.ops.gemm_s8(a, b, device="bpu"), want)

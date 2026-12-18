@@ -7,7 +7,8 @@
 
 `g.input(i)` / `g.output(i)` are numpy views straight onto the BPU's memory: write an input
 view, then `g.run()` (which cleans inputs and invalidates outputs by default), then read the
-output views. Streams and events queue work asynchronously (see `Stream`).
+output views. Streams and events queue work asynchronously (see `Stream`). `bpurt.ops` multiplies
+int8 matrices on the BPU, exact int32 sums.
 """
 import numpy as _np
 
@@ -34,10 +35,12 @@ from ._bpurt import (  # noqa: F401
     tracing,
 )
 
+from . import ops  # noqa: E402,F401
+
 __all__ = [
     "ANY_CORE", "Buffer", "Error", "Event", "Graph", "GraphInfo", "Model", "Scratch", "Stream", "TensorInfo",
     "allocated_bytes", "bpu_memory", "bpu_memory_of", "bpu_status", "buffer_of", "clean", "device",
-    "empty", "empty_for", "invalidate", "priority_from_ucp", "trace_start", "trace_stop", "tracing",
+    "empty", "empty_for", "invalidate", "ops", "priority_from_ucp", "trace_start", "trace_stop", "tracing",
 ]
 
 # ---------------------------------------------------------------- arrays in BPU memory
