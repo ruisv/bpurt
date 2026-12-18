@@ -816,6 +816,300 @@ void matmulStockCase(const char* what, int64_t m, int64_t k, int64_t n, int64_t 
   }
 }
 
+// ---------------------------------------------------------------- Sort
+
+// What the rows of a sort case hold. Ties (-0.0 among them) tell the index order of equal
+// values; NaNs make the comparison no ordering, so where they go tells the algorithm's every
+// step; Killer rows drive the introsort into its heap sort, and KillerTies rows do so with
+// pairs in the part it heap-sorts that tie in value and in their narrowed index but not in
+// the sign of zero (s8 indices, rows of over 256), so that the heap sort's every step shows.
+enum class SortFill { Noise, Ties, Specials, NaNs, AllNaN, Sorted, Reversed, Equal, Killer, KillerNaN, KillerTies };
+
+// An element before it is stored: a number, or a NaN of the given sign, payload and kind.
+struct SortVal {
+  double v = 0;
+  bool nan = false, neg = false, quiet = true;
+  uint32_t payload = 0;
+  bool negZero = false;
+};
+
+void storeSortVal(Tensor& t, int64_t i, const SortVal& s) {
+  switch (t.dt) {
+    case DType::F32: {
+      uint32_t b;
+      if (s.nan) b = (s.neg ? 0x80000000u : 0) | 0x7f800000u | (s.quiet ? 0x400000u : 0) | ((s.payload & 0x3fffffu) | (s.quiet ? 0 : 1));
+      else if (s.negZero) b = 0x80000000u;
+      else {
+        const float f = float(s.v);
+        std::memcpy(&b, &f, 4);
+      }
+      std::memcpy(&t.at<uint32_t>(i), &b, 4);
+      break;
+    }
+    case DType::F16: {
+      uint16_t b;
+      if (s.nan) b = uint16_t((s.neg ? 0x8000u : 0) | 0x7c00u | (s.quiet ? 0x200u : 0) | ((s.payload & 0x1ffu) | (s.quiet ? 0 : 1)));
+      else if (s.negZero) b = 0x8000u;
+      else {
+        const f16 h = (f16)float(s.v);
+        std::memcpy(&b, &h, 2);
+      }
+      std::memcpy(&t.at<uint16_t>(i), &b, 2);
+      break;
+    }
+    case DType::S8: t.at<int8_t>(i) = int8_t(std::clamp(s.v, -128.0, 127.0)); break;
+    case DType::S16: t.at<int16_t>(i) = int16_t(std::clamp(s.v, -32768.0, 32767.0)); break;
+    case DType::S32: t.at<int32_t>(i) = int32_t(std::clamp(s.v, -2147483648.0, 2147483647.0)); break;
+    default: t.at<int64_t>(i) = s.v >= 9.2e18 ? INT64_MAX : s.v <= -9.2e18 ? INT64_MIN : int64_t(s.v); break;
+  }
+}
+
+bool isFloat(DType t) { return t == DType::F32 || t == DType::F16; }
+
+SortVal randomNaN() {
+  SortVal s;
+  s.nan = true;
+  s.neg = rng() & 1;
+  s.quiet = rng() % 4 != 0;
+  s.payload = rng();
+  return s;
+}
+
+// The extremes of each type, and its specials: +-inf, the smallest and largest subnormals,
+// +-0, NaNs of both signs, quiet and signalling.
+std::vector<SortVal> sortSpecials(DType t) {
+  std::vector<SortVal> v;
+  auto num = [&](double x) { SortVal s; s.v = x; v.push_back(s); };
+  if (isFloat(t)) {
+    const bool h = t == DType::F16;
+    num(HUGE_VAL), num(-HUGE_VAL), num(h ? 65504.0 : 3.4028234663852886e38), num(h ? -65504.0 : -3.4028234663852886e38);
+    num(std::ldexp(1.0, h ? -24 : -149)), num(-std::ldexp(1.0, h ? -24 : -149));
+    num(h ? std::ldexp(1023.0, -24) : std::ldexp(8388607.0, -149)), num(std::ldexp(1.0, h ? -14 : -126));
+    num(0.0), num(1.0), num(-1.0);
+    SortVal z;
+    z.negZero = true;
+    v.push_back(z);
+    for (int k = 0; k < 4; ++k) {
+      SortVal n = randomNaN();
+      n.neg = k & 1;
+      n.quiet = k < 2;
+      v.push_back(n);
+    }
+  } else {
+    const double lo = t == DType::S8 ? -128 : t == DType::S16 ? -32768 : t == DType::S32 ? -2147483648.0 : -9.3e18;
+    const double hi = t == DType::S8 ? 127 : t == DType::S16 ? 32767 : t == DType::S32 ? 2147483647.0 : 9.3e18;
+    num(lo), num(hi), num(lo + 1), num(t == DType::S64 ? 9.2e18 : hi - 1), num(0), num(-1), num(1);
+  }
+  return v;
+}
+
+// McIlroy's adversary ("A Killer Adversary for Quicksort", 1999) against libstdc++'s std::sort
+// under the vendor's comparison: each value is fixed only when the sort compares it, so that
+// every partition comes out as lopsided as it can, until the introsort runs out of depth and
+// heap-sorts. Positions in `nan` stay NaN (false both ways, fixing nothing). Values 0 .. n-1.
+std::vector<double> killerRow(int64_t n, bool desc, const std::vector<bool>& nan) {
+  const int64_t gas = n - 1;
+  std::vector<int64_t> val(static_cast<size_t>(n), gas), ix(static_cast<size_t>(n), 0);
+  int64_t solid = 0, candidate = 0;
+  for (int64_t i = 0; i < n; ++i) ix[size_t(i)] = i;
+  auto cmp = [&](int64_t x, int64_t y) {
+    if (val[size_t(x)] == gas && val[size_t(y)] == gas) val[size_t(x == candidate ? x : y)] = solid++;
+    if (val[size_t(x)] == gas) candidate = x;
+    else if (val[size_t(y)] == gas) candidate = y;
+    return val[size_t(x)] - val[size_t(y)];
+  };
+  std::sort(ix.begin(), ix.end(), [&](int64_t a, int64_t b) {
+    if (nan[size_t(a)] || nan[size_t(b)]) return false;
+    const int64_t c = desc ? cmp(b, a) : cmp(a, b);
+    return c < 0 || (c == 0 && a < b);
+  });
+  return std::vector<double>(val.begin(), val.end());
+}
+
+// The adversary again, but only for its first `freezes` decisions; every value it did not fix
+// is 0, the ties between them decided by the narrowed (s8) index. The partitions are as
+// lopsided as before for long enough to exhaust the introsort's depth (24 decisions do for
+// 300 to 2000 elements; an instrumented copy of the kernel's introsort showed it), and what is
+// left to heap-sort is mostly zeros, of which those 256 apart tie.
+std::vector<double> killerTiesRow(int64_t n, bool desc, int64_t freezes) {
+  const int64_t gas = INT64_MAX;
+  std::vector<int64_t> val(static_cast<size_t>(n), gas), ix(static_cast<size_t>(n), 0);
+  int64_t solid = 0, candidate = 0;
+  for (int64_t i = 0; i < n; ++i) ix[size_t(i)] = i;
+  auto v = [&](int64_t x) { return val[size_t(x)] == gas ? int64_t(0) : val[size_t(x)]; };
+  std::sort(ix.begin(), ix.end(), [&](int64_t a, int64_t b) {
+    if (val[size_t(a)] == gas && val[size_t(b)] == gas && solid < freezes) {
+      val[size_t(a == candidate ? a : b)] = desc ? n - solid : solid - n;
+      ++solid;
+    }
+    if (val[size_t(a)] == gas) candidate = a;
+    else if (val[size_t(b)] == gas) candidate = b;
+    const int64_t x = v(a), y = v(b);
+    return (desc ? x > y : x < y) || (x == y && int8_t(a) < int8_t(b));
+  });
+  std::vector<double> out(static_cast<size_t>(n));
+  for (int64_t i = 0; i < n; ++i) out[size_t(i)] = double(v(i));
+  return out;
+}
+
+SortVal sortValue(DType t, SortFill f, int64_t k, int64_t n, const std::vector<double>& killer, const std::vector<bool>& nanAt) {
+  static const double ties[] = {-2, -1, 0, 1, 2};
+  SortVal s;
+  const bool fl = isFloat(t);
+  auto tie = [&] {
+    SortVal x;
+    x.v = ties[rng() % 5];
+    if (fl && x.v == 0 && (rng() & 1)) x.negZero = true;
+    return x;
+  };
+  switch (f) {
+    case SortFill::Noise:
+      if (fl) s.v = std::normal_distribution<double>(0.0, t == DType::F16 ? 100.0 : 1e3)(rng);
+      else if (t == DType::S64) s.v = double(int64_t(uint64_t(rng()) << 32 | rng()) >> (rng() % 64));
+      else s.v = double(int64_t(int32_t(rng())) >> (t == DType::S8 ? 24 : t == DType::S16 ? 16 : rng() % 32));
+      return s;
+    case SortFill::Ties: return tie();
+    case SortFill::Specials: {
+      if (rng() % 3) return tie();
+      const auto sp = sortSpecials(t);
+      return sp[rng() % sp.size()];
+    }
+    case SortFill::NaNs: {   // (integers have no NaN: a NaN is stored as 0)
+      if (rng() % 100 < 35) return randomNaN();
+      if (rng() % 2) return tie();
+      const auto sp = sortSpecials(t);
+      return sp[rng() % (fl ? 11 : sp.size())];   // a float's first 11 specials are numbers
+    }
+    case SortFill::AllNaN: return randomNaN();
+    case SortFill::Sorted: s.v = double(k / 3); return s;
+    case SortFill::Reversed: s.v = double((n - k) / 3); return s;
+    case SortFill::Equal:
+      if (fl && (rng() & 1)) s.negZero = true;
+      return s;
+    case SortFill::Killer:
+    case SortFill::KillerNaN:
+      if (nanAt[size_t(k)]) return randomNaN();
+      s.v = killer[size_t(k)];
+      return s;
+    case SortFill::KillerTies:
+      s.v = killer[size_t(k)];
+      s.negZero = s.v == 0 && (rng() & 1);
+      return s;
+  }
+  return s;
+}
+
+// The vendor's Sort and ours on the same input: both outputs, padding included, bit for bit.
+// Pads are per dimension, as for Tensor; `refuse`: ours must not take the case.
+struct SortPads {
+  std::vector<int64_t> in, vals, idx;
+};
+void sortCase(const char* what, DType vt, DType it, std::vector<int64_t> shape, int64_t dim, bool desc, bool stable,
+              SortFill fill, const SortPads& pad = {}, bool refuse = false) {
+  Tensor in(vt, shape, pad.in), vals(vt, shape, pad.vals), idx(it, shape, pad.idx);
+  const int r = int(shape.size());
+  const int64_t d = dim < 0 ? dim + r : dim;
+  const int64_t n = d >= 0 && d < r ? shape[size_t(d)] : 1;
+  int64_t inner = 1;
+  for (int k = int(d) + 1; k < r; ++k) inner *= shape[size_t(k)];
+  std::vector<bool> nanAt(size_t(n), false);
+  if (fill == SortFill::KillerNaN)
+    for (int64_t k = 0; k < n; ++k) nanAt[size_t(k)] = k % 61 == 17;
+  const std::vector<double> killer = fill == SortFill::Killer || fill == SortFill::KillerNaN ? killerRow(n, desc, nanAt)
+                                     : fill == SortFill::KillerTies                         ? killerTiesRow(n, desc, 24)
+                                                                                            : std::vector<double>{};
+  if (!refuse)   // (refused cases may have types storeSortVal does not write)
+    for (int64_t i = 0; i < in.count(); ++i) storeSortVal(in, i, sortValue(vt, fill, (i / inner) % n, n, killer, nanAt));
+
+  auto operands = [&](Tensor& v, Tensor& x) {
+    CpuOperands o;
+    o.outputs = 2;
+    o.tensors = {v.desc(), x.desc(), in.desc()};
+    const Tensor* all[3] = {&v, &x, &in};
+    o.overlap.assign(3, std::vector<bool>(3, false));
+    o.same.assign(3, std::vector<bool>(3, false));
+    for (int a = 0; a < 3; ++a)
+      for (int b = 0; b < 3; ++b) o.overlap[a][b] = o.same[a][b] = all[a] == all[b];
+    o.attrs = {aI64(dim), aBool(desc), aBool(stable)};
+    return o;
+  };
+  Tensor va = vals, ia = idx, vb = vals, ib = idx;
+  std::string why;
+  auto mine = makeCpuKernel("native::Sort", operands(vb, ib), &why);
+  if (refuse) {
+    std::printf("%s %-52s %s\n", mine ? "FAIL" : "ok  ", what, mine ? "ours took it" : ("refused: " + why).c_str());
+    failures += mine != nullptr;
+    return;
+  }
+  const ude::Kernel* theirs = stock("native::Sort");
+  if (!theirs || !mine) {
+    std::printf("FAIL %-52s %s\n", what, !theirs ? "no stock kernel" : ("ours refuses: " + why).c_str());
+    ++failures;
+    return;
+  }
+  std::vector<ude::Variable> v{ude::Variable(va.ref()), ude::Variable(ia.ref()), ude::Variable(in.ref()),
+                               ude::Variable(dim), ude::Variable(desc), ude::Variable(stable)};
+  std::vector<ude::Variable*> stack;
+  for (auto& q : v) stack.push_back(&q);
+  const ude::Status st = theirs->invoke(stack);
+  if (st.failed()) {
+    std::printf("FAIL %-52s stock failed: %s\n", what, std::string(st.getMsg()).c_str());
+    ++failures;
+    return;
+  }
+  auto run = [&] { mine->run({vb.buf.data(), ib.buf.data(), in.buf.data()}, threads); };
+  try {
+    mine->prepare({nullptr, nullptr, nullptr});
+    run();
+  } catch (const std::exception& e) {
+    std::printf("FAIL %-52s ours threw: %s\n", what, e.what());
+    ++failures;
+    return;
+  }
+  int64_t dv = 0, di = 0, first = -1;
+  for (int64_t i = 0; i < vals.count(); ++i) {
+    const bool a = std::memcmp(&va.at<uint8_t>(i), &vb.at<uint8_t>(i), bpurt::dtypeSize(vt)) != 0;
+    const bool b = std::memcmp(&ia.at<uint8_t>(i), &ib.at<uint8_t>(i), bpurt::dtypeSize(it)) != 0;
+    if ((a || b) && first < 0) first = i;
+    dv += a, di += b;
+  }
+  const bool padDiffer = va.buf != vb.buf || ia.buf != ib.buf;   // everything, padding included
+  std::string t;
+  if (timing) {
+    char s[96];
+    std::snprintf(s, sizeof s, "  stock %8.2f ms  ours %7.2f ms", msOf([&] { (void)theirs->invoke(stack); }), msOf(run));
+    t = s;
+  }
+  if (dv || di || padDiffer) {
+    ++failures;
+    std::printf("FAIL %-52s %lld values and %lld indices of %lld differ (first %lld)%s\n", what, (long long)dv, (long long)di,
+                (long long)vals.count(), (long long)first, padDiffer && !dv && !di ? ", and padding" : "");
+  } else {
+    std::printf("ok   %-52s %lld values and indices identical%s\n", what, (long long)vals.count(), t.c_str());
+  }
+}
+
+// Every fill, both directions, both algorithms, for one type pair and layout.
+void sortSweep(const char* tag, DType vt, DType it, std::vector<int64_t> shape, int64_t dim, const SortPads& pad = {}) {
+  static const struct {
+    SortFill f;
+    const char* name;
+  } fills[] = {{SortFill::Noise, "noise"},     {SortFill::Ties, "ties"},         {SortFill::Specials, "specials"},
+               {SortFill::NaNs, "NaNs"},       {SortFill::AllNaN, "all NaN"},    {SortFill::Sorted, "sorted"},
+               {SortFill::Reversed, "reversed"}, {SortFill::Equal, "all equal"}, {SortFill::Killer, "killer"},
+               {SortFill::KillerNaN, "killer + NaNs"}};
+  for (const auto& f : fills) {
+    if (!isFloat(vt) && (f.f == SortFill::NaNs || f.f == SortFill::AllNaN || f.f == SortFill::KillerNaN)) continue;
+    for (int desc = 0; desc < 2; ++desc)
+      for (int stable = 0; stable < 2; ++stable) {
+        if (stable && (f.f == SortFill::Killer || f.f == SortFill::KillerNaN)) continue;   // a quicksort's adversary
+        char what[96];
+        std::snprintf(what, sizeof what, "sort %s %s %s%s", tag, f.name, desc ? "desc" : "asc", stable ? " stable" : "");
+        sortCase(what, vt, it, shape, dim, desc, stable, f.f, pad);
+      }
+  }
+}
+
 int main(int argc, char** argv) {
   timing = argc > 1 && std::strcmp(argv[1], "--time") == 0;
   std::printf("%s\n", hbDNNGetVersion());
@@ -931,6 +1225,102 @@ int main(int argc, char** argv) {
   blockQuantizeCase("blockquantize [6,100] block 100 (no vector tail)", 6, 100, 100);
   blockQuantizedMatmulCase("blockquantized matmul [64,2048] x [512,2048]^T", 64, 2048, 512);
   blockQuantizedMatmulCase("blockquantized matmul [9,100] x [13,100]^T (tails)", 9, 100, 13);
+
+  // The layouts and types toolchain 4.7.5 gave its CPU Sort in small graphs: the last axis
+  // (it transposes around the node for any other), indices of the smallest type that holds
+  // n - 1, rows padded where a BPU node wrote the input; f32 where the graph is quantised
+  // (the values are dequantised before the node).
+  sortSweep("f32 [1,8,64] s8", DType::F32, DType::S8, {1, 8, 64}, 2);
+  sortSweep("f32 [2,300] s16", DType::F32, DType::S16, {2, 300}, 1);
+  sortSweep("f32 [3,40] rows<-64 s32", DType::F32, DType::S32, {3, 40}, 1, {{0, 24}, {0, 24}, {}});
+  sortSweep("f32 [2,300] s64", DType::F32, DType::S64, {2, 300}, 1);
+  sortSweep("f32 [3,30] rows<-32 s8", DType::F32, DType::S8, {3, 30}, 1, {{0, 2}, {0, 2}, {}});
+  sortSweep("f32 [2,8,24] rows<-32 s8", DType::F32, DType::S8, {2, 8, 24}, 2, {{0, 0, 8}, {0, 0, 8}, {0, 0, 8}});
+  sortSweep("f16 [1,256] s16", DType::F16, DType::S16, {1, 256}, 1);
+  sortSweep("f16 [4,40] s8", DType::F16, DType::S8, {4, 40}, 1);
+  sortSweep("s8 [2,64] s8", DType::S8, DType::S8, {2, 64}, 1);
+  sortSweep("s8 [3,17] s8", DType::S8, DType::S8, {3, 17}, 1);
+  sortSweep("s16 [2,300] s16", DType::S16, DType::S16, {2, 300}, 1);
+  sortSweep("s32 [4,50] s8", DType::S32, DType::S8, {4, 50}, 1);
+  sortSweep("s64 [2,70] s8", DType::S64, DType::S8, {2, 70}, 1);
+  for (SortFill f : {SortFill::Noise, SortFill::NaNs, SortFill::Ties})
+    for (int desc = 0; desc < 2; ++desc)
+      for (int stable = 0; stable < 2; ++stable)
+        sortCase("sort f32 [1,5000] s16, noise / NaNs / ties", DType::F32, DType::S16, {1, 5000}, 1, desc, stable, f);
+  // Rows of 48 elements and more without NaNs are radix-sorted here (shorter ones go through
+  // std::sort): long rows of every type, few distinct values (most byte passes skipped),
+  // sorted, reversed and equal rows.
+  sortSweep("f32 [2,1500] s16", DType::F32, DType::S16, {2, 1500}, 1);
+  sortSweep("f16 [2,1000] s16", DType::F16, DType::S16, {2, 1000}, 1);
+  sortSweep("s8 [1,1000] s16", DType::S8, DType::S16, {1, 1000}, 1);
+  sortSweep("s16 [2,2000] s16", DType::S16, DType::S16, {2, 2000}, 1);
+  sortSweep("s32 [1,3000] s16", DType::S32, DType::S16, {1, 3000}, 1);
+  // Enough rows to be split across the worker threads (over 1 MiB of work).
+  for (SortFill f : {SortFill::Noise, SortFill::NaNs, SortFill::Ties})
+    for (int desc = 0; desc < 2; ++desc)
+      for (int stable = 0; stable < 2; ++stable) {
+        sortCase("sort f32 [64,1000] s16, rows across threads", DType::F32, DType::S16, {64, 1000}, 1, desc, stable, f);
+        sortCase("sort f16 [512,128] s8, rows across threads", DType::F16, DType::S8, {512, 128}, 1, desc, stable, f);
+      }
+  // Other axes, which the vendor's kernel transposes to the last itself; a negative axis.
+  sortSweep("f32 [2,37,5] axis 1 s8", DType::F32, DType::S8, {2, 37, 5}, 1, {{0, 0, 3}, {0, 0, 3}, {}});
+  sortSweep("s32 [9,6] axis 0 s8", DType::S32, DType::S8, {9, 6}, 0);
+  sortCase("sort f16 [3,50,4] axis 1 NaNs desc", DType::F16, DType::S8, {3, 50, 4}, 1, true, false, SortFill::NaNs);
+  sortCase("sort f32 [3,100] axis -1 NaNs asc stable", DType::F32, DType::S8, {3, 100}, -1, false, true, SortFill::NaNs);
+  // Every value type with every index type.
+  for (DType vt : {DType::F32, DType::F16, DType::S8, DType::S16, DType::S32, DType::S64})
+    for (DType it : {DType::S8, DType::S16, DType::S32, DType::S64}) {
+      char what[96];
+      std::snprintf(what, sizeof what, "sort %s [5,33] by %s indices, specials desc", bpurt::dtypeName(vt), bpurt::dtypeName(it));
+      sortCase(what, vt, it, {5, 33}, 1, true, false, SortFill::Specials);
+    }
+  // Indices narrowed past their type (the compiler picks a type that holds them): ties among
+  // the repeated narrowed indices are decided by the algorithm.
+  for (SortFill f : {SortFill::Ties, SortFill::NaNs, SortFill::Noise})
+    for (int stable = 0; stable < 2; ++stable) {
+      sortCase("sort f32 [2,700] s8 indices wrap", DType::F32, DType::S8, {2, 700}, 1, false, stable, f);
+      sortCase("sort f16 [2,300] s8 indices wrap", DType::F16, DType::S8, {2, 300}, 1, true, stable, f);
+      sortCase("sort s16 [1,70000] s16 indices wrap", DType::S16, DType::S16, {1, 70000}, 1, true, stable, f);
+    }
+  // The introsort's heap sort, over pairs that tie (above).
+  for (int64_t n : {300, 600, 1000, 2000})
+    for (int desc = 0; desc < 2; ++desc) {
+      char what[96];
+      std::snprintf(what, sizeof what, "sort f32 [3,%lld] s8, heap sort over ties %s", (long long)n, desc ? "desc" : "asc");
+      sortCase(what, DType::F32, DType::S8, {3, n}, 1, desc, false, SortFill::KillerTies);
+      std::snprintf(what, sizeof what, "sort f16 [3,%lld] s8, heap sort over ties %s", (long long)n, desc ? "desc" : "asc");
+      sortCase(what, DType::F16, DType::S8, {3, n}, 1, desc, false, SortFill::KillerTies);
+    }
+  // Sizes around the thresholds of the two algorithms (16 for the introsort, runs of 7).
+  for (int64_t n : {1, 2, 3, 7, 8, 14, 15, 16, 17, 18, 29, 33, 4097})
+    for (int stable = 0; stable < 2; ++stable) {
+      char what[96];
+      std::snprintf(what, sizeof what, "sort f32 [7,%lld] s16, NaNs desc%s", (long long)n, stable ? " stable" : "");
+      sortCase(what, DType::F32, DType::S16, {7, n}, 1, true, stable, SortFill::NaNs);
+      std::snprintf(what, sizeof what, "sort f16 [7,%lld] s16, NaNs asc%s", (long long)n, stable ? " stable" : "");
+      sortCase(what, DType::F16, DType::S16, {7, n}, 1, false, stable, SortFill::NaNs);
+    }
+  // Refused: types and attributes no file has shown.
+  sortCase("sort u8 values (refused)", DType::U8, DType::S8, {2, 9}, 1, false, false, SortFill::Noise, {}, true);
+  sortCase("sort bool values (refused)", DType::Bool, DType::S8, {2, 9}, 1, false, false, SortFill::Noise, {}, true);
+  sortCase("sort f32 by u16 indices (refused)", DType::F32, DType::U16, {2, 9}, 1, false, false, SortFill::Noise, {}, true);
+  sortCase("sort f32 by f32 indices (refused)", DType::F32, DType::F32, {2, 9}, 1, false, false, SortFill::Noise, {}, true);
+  sortCase("sort axis 2 of a rank-2 tensor (refused)", DType::F32, DType::S8, {2, 9}, 2, false, false, SortFill::Noise, {}, true);
+  sortCase("sort axis -3 of a rank-2 tensor (refused)", DType::F32, DType::S8, {2, 9}, -3, false, false, SortFill::Noise, {}, true);
+  {
+    // values written over the input
+    Tensor x(DType::F32, {2, 9}), i(DType::S8, {2, 9});
+    CpuOperands o;
+    o.outputs = 2;
+    o.tensors = {x.desc(), i.desc(), x.desc()};
+    o.overlap = {{true, false, true}, {false, true, false}, {true, false, true}};
+    o.same = o.overlap;
+    o.attrs = {aI64(1), aBool(false), aBool(false)};
+    std::string why;
+    const bool took = makeCpuKernel("native::Sort", o, &why) != nullptr;
+    std::printf("%s %-52s %s\n", took ? "FAIL" : "ok  ", "sort in place (refused)", took ? "ours took it" : ("refused: " + why).c_str());
+    failures += took;
+  }
 
   std::printf("%s\n", failures ? "FAILED" : "all identical");
   return failures != 0;

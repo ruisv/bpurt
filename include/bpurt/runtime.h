@@ -20,11 +20,12 @@
 //   * CPU nodes: native::MatMul (f32, any batch; the vendor's arithmetic or fused, see
 //     MatMulKernel), Linear and LayerNorm / LayerNormNoAffine (f32, f16), BlockQuantize and
 //     BlockQuantizedTransRhsMatmul, quantize / dequantize, Cast, ReduceSum, Softmax,
-//     Resize2dBilinearNHWC, Greater, ScatterND, GatherND and views over the same bytes, on the
-//     types and layouts their vendor counterparts were compared on (each bit-identical);
+//     Resize2dBilinearNHWC, Greater, ScatterND, GatherND, Sort (f32, f16, s8 .. s64; equal
+//     values and NaNs placed as the vendor's kernel places them) and views over the same bytes,
+//     on the types and layouts their vendor counterparts were compared on (each bit-identical);
 //     anything else is refused at load — there is no fallback to the vendor's kernels. Where
-//     the vendor's kernel would read or write out of bounds (an index out of range) run()
-//     throws instead;
+//     the vendor's kernel would read or write out of bounds (an index out of range, a Sort row
+//     whose NaNs would lead its sorting past the row) run() throws instead;
 //   * SPU calls (code the compiler put on the BPU's RISC-V core) in nash-m and nash-p files;
 //   * image inputs: NV12 planes whose row strides are given at run time (setInputStrides());
 //     no other dynamic shape or stride.

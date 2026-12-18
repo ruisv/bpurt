@@ -892,7 +892,7 @@ bool cpuKernelKnown(const std::string& op) {
          op == "native::Softmax" || op == "native::Resize2dBilinearNHWC" || op == "native::Greater" ||
          op == "native::ScatterND" || op == "native::GatherND" || op == "native::View" || op == "native::LayerNorm" ||
          op == "native::LayerNormNoAffine" || op == "native::Linear" || op == "quant::BlockQuantize" ||
-         op == "native::BlockQuantizedTransRhsMatmul";
+         op == "native::BlockQuantizedTransRhsMatmul" || op == "native::Sort";
 }
 
 std::unique_ptr<CpuKernel> makeCpuKernel(const std::string& op, const CpuOperands& o, std::string* why) {
@@ -901,7 +901,7 @@ std::unique_ptr<CpuKernel> makeCpuKernel(const std::string& op, const CpuOperand
     *why = "operand overlap not given";
     return nullptr;
   }
-  const size_t outs = op == "quant::BlockQuantize" ? 2 : 1;
+  const size_t outs = op == "quant::BlockQuantize" || op == "native::Sort" ? 2 : 1;
   if (o.outputs != outs) {
     *why = "has " + std::to_string(o.outputs) + " outputs, not " + std::to_string(outs);
     return nullptr;
@@ -911,6 +911,7 @@ std::unique_ptr<CpuKernel> makeCpuKernel(const std::string& op, const CpuOperand
   if (op == "native::Linear") return makeLinear(o, why);
   if (op == "quant::BlockQuantize") return makeBlockQuantize(o, why);
   if (op == "native::BlockQuantizedTransRhsMatmul") return makeBlockQuantizedMatmul(o, why);
+  if (op == "native::Sort") return makeSort(o, why);
   if (op == "quant::quantize") return makeQuantize(o, why);
   if (op == "quant::dequantize") return makeDequantize(o, why);
   if (op == "native::Cast") return makeCast(o, why);

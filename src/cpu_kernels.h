@@ -42,6 +42,14 @@
 //   native::BlockQuantizedTransRhsMatmul s8 x s8^T -> f32
 //                                  y = float(exact integer dot product) * (sl[m] * sr[n])
 //
+// and in cpu_sort.cc:
+//
+//   native::Sort f32 / f16 / s8 / s16 / s32 / s64, s8 / s16 / s32 / s64 indices, any axis
+//                                  each row as pairs (value, index narrowed to the index type),
+//                                  ordered by a.v < b.v || (a.v == b.v && a.i < b.i) (a.v > b.v
+//                                  when descending) with libstdc++'s std::sort, std::stable_sort
+//                                  when stable — the same steps, which decide where NaNs go
+//
 // A native::View over the same bytes needs no kernel (model.cc); one whose output lies
 // elsewhere is refused: the vendor's kernel writes nothing then, and no model has one.
 //
@@ -113,11 +121,12 @@ struct CpuOperands {
 };
 std::unique_ptr<CpuKernel> makeCpuKernel(const std::string& op, const CpuOperands& operands, std::string* why);
 
-// The kernels of cpu_nn.cc, which makeCpuKernel() hands these operators to.
+// The kernels of cpu_nn.cc and cpu_sort.cc, which makeCpuKernel() hands these operators to.
 std::unique_ptr<CpuKernel> makeLayerNorm(const CpuOperands& o, bool affine, std::string* why);
 std::unique_ptr<CpuKernel> makeLinear(const CpuOperands& o, std::string* why);
 std::unique_ptr<CpuKernel> makeBlockQuantize(const CpuOperands& o, std::string* why);
 std::unique_ptr<CpuKernel> makeBlockQuantizedMatmul(const CpuOperands& o, std::string* why);
+std::unique_ptr<CpuKernel> makeSort(const CpuOperands& o, std::string* why);
 
 // C[m,n] = A[m,:] x B[:,n] in f32, bit for bit the vendor's native::MatMul (MatMulKernel::Stock).
 // Row strides in bytes; elements of a row contiguous.

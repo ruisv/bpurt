@@ -15,6 +15,43 @@ version may change the ABI: the library's soname carries major and minor (`libbp
 ## [Unreleased]
 
 ### Added
+- **A CPU kernel for `native::Sort`.** From toolchain 4.7.5 on, the compiler puts Sort on the
+  CPU (4.4.8 put it on the SPU), and bpurt refused such files at load, so the programs built on
+  it ran them on libdnn instead; they now run on bpurt, bit for bit. The vendor's kernel makes
+  each row along the sorted axis into pairs (value, index), the index narrowed to the type of
+  the index output, and sorts them with libstdc++'s `std::sort`, or `std::stable_sort` when
+  `stable` is set, under `a.v < b.v || (a.v == b.v && a.i < b.i)` (`a.v > b.v` when
+  descending). Equal values therefore keep their index order in both directions, -0.0 ties with
+  0.0, and the values written are the input's own bits. A NaN compares false with everything, so
+  where NaNs end up is decided by every step of the two algorithms: bpurt sorts the rows that
+  hold one by the same steps (the introsort's pivots, partitions and heap-sort fallback; the
+  merge sort's runs of 7 and its merges), and every other row, which has one sorted order only,
+  as 64-bit keys (radix-sorted from 48 elements on).
+  - f32, f16, s8, s16, s32 and s64 values; s8, s16, s32 and s64 indices; any axis, strided rows.
+  - Found by calling the vendor's kernel: on 5040 rows of 1 to 4097 elements with NaNs (from
+    none to all), ties, ±0 and inf, it gives what `std::sort` / `std::stable_sort` give under
+    that comparison, and every other candidate — `std::pair`'s `operator<`, the value alone,
+    descending as ascending reversed, NaN as the largest value, the two algorithms swapped —
+    differs on more than a thousand of them.
+  - `bpurt_kernels_vs_stock` has 785 Sort cases, both outputs and their padding compared byte
+    for byte: every value type with every index type; ties, ±0, NaNs of either sign, quiet and
+    signalling, ±inf, subnormals; sorted, reversed and equal rows; rows of 1 to 70,000 elements;
+    rows built with McIlroy's adversary to drive the introsort into its heap sort, also over
+    pairs that tie; the padded rows and the axes the compiler hands the node; rows split across
+    threads; indices narrowed past their type; and the types and attributes that must be
+    refused. Each of 18 changes to the kernel that alter a result makes it fail.
+  - On an S100P, 32 small files from toolchain 4.7.5 with a CPU Sort (each value type, both
+    directions, stable or not, the last, a middle or the first axis, s8 to s64 indices, rows a
+    BPU node padded, quantised graphs, whose Sort is given dequantised f32) are bit-identical to
+    libdnn on three input seeds; a 50-run soak leaves every output and the memory held
+    unchanged, and the failure paths hold. Kernel against kernel (medians, a different input
+    every run, one core), bpurt's is 1.8–5.1x as fast as the vendor's on the shapes these
+    files hand it, and 7.6x on a row of 5000 (444 → 59 µs). Whole files, libdnn → bpurt,
+    medians, each in its own process in turn: 0.055–0.057 → 0.013 ms ([1,8,64] f32),
+    0.072–0.077 → 0.006 ms ([2,300] s16), 0.57 → 0.061 ms ([1,5000] f32), and, with BPU
+    nodes around the Sort, 0.56–0.57 → 0.37–0.42 ms.
+  None of the 204 model files on the test board — the 77-file regression set, BCDL's and
+  BLLM's among them — has a CPU Sort, so nothing else changes.
 - **Views of one result of a node with several.** When a Sort along a middle or the first axis
   has nothing else on the CPU around it (the compiler transposes on the BPU, so that the node
   sorts along the last axis), its results go on through `native::View(Tensor, Tensor)` nodes:

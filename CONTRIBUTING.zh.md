@@ -57,6 +57,7 @@ src/
   spu.cc           调用 SPU 代码的节点
   cpu_kernels.*    CPU 核（用 -ffp-contract=off 编译）；cpu_kernels.h 里有公式表
   cpu_nn.cc        LayerNorm、Linear、分块量化、MatMul（Stock）
+  cpu_sort.cc      Sort：含 NaN 的行按厂商的两种排序算法一步一步地排
   cpu_nodes.*      CPU 节点如何在执行计划里变成核
   cpu/             MatMul 核和工作线程池
   stream.cc        流、事件、device()
@@ -207,8 +208,9 @@ bpurt 只有一条验收线：**每个输出都是 libdnn 给出的那些字节*
 
 CPU 核要逐位复现厂商的核，这限制了它们的写法：
 
-- **`-ffp-contract=off`。** `src/cpu_kernels.cc` 和 `src/cpu_nn.cc` 都用它编译（见 `CMakeLists.txt`）：乘加
-  融合只舍入一次，厂商的核舍入两次，会改变最后一位。不要去掉它，也不要把核的代码挪到不用它编译的文件里。
+- **`-ffp-contract=off`。** `src/cpu_kernels.cc`、`src/cpu_nn.cc` 和 `src/cpu_sort.cc` 都用它编译（见
+  `CMakeLists.txt`）：乘加融合只舍入一次，厂商的核舍入两次，会改变最后一位。不要去掉它，也不要把核的代码
+  挪到不用它编译的文件里。
   `cpu_nn.cc` 另有 `-march=armv8.2-a+fp16+dotprod`，用板子 Cortex-A78AE 的 f16 转换和 int8 点积。
 - **向量化只跨输出，绝不在一个求和内部。** 每个 lane 算一个输出，按厂商的顺序看到它的各项；改变求和顺序
   就会改变舍入。

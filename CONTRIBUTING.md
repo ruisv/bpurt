@@ -60,6 +60,7 @@ src/
   spu.cc           nodes that call code on the SPU
   cpu_kernels.*    CPU kernels (compiled with -ffp-contract=off); the formula table in cpu_kernels.h
   cpu_nn.cc        LayerNorm, Linear, block quantization, MatMul (Stock)
+  cpu_sort.cc      Sort: the vendor's two sorting algorithms, step for step, for rows with NaNs
   cpu_nodes.*      how CPU nodes become kernels in a plan
   cpu/             the MatMul kernels and the worker pool
   stream.cc        streams, events, device()
@@ -223,9 +224,10 @@ bpurt **never guesses**:
 
 The CPU kernels reproduce the vendor's kernels bit for bit, which constrains how they may be written:
 
-- **`-ffp-contract=off`.** `src/cpu_kernels.cc` and `src/cpu_nn.cc` are compiled with it (see
-  `CMakeLists.txt`): a fused multiply-add rounds once where the vendor's kernels round twice, and would
-  change the last bit. Do not remove it, and do not move kernel code into a file compiled without it.
+- **`-ffp-contract=off`.** `src/cpu_kernels.cc`, `src/cpu_nn.cc` and `src/cpu_sort.cc` are compiled
+  with it (see `CMakeLists.txt`): a fused multiply-add rounds once where the vendor's kernels round
+  twice, and would change the last bit. Do not remove it, and do not move kernel code into a file
+  compiled without it.
   `cpu_nn.cc` also has `-march=armv8.2-a+fp16+dotprod` for the f16 conversions and int8 dot products of
   the boards' Cortex-A78AE.
 - **Vectorise across outputs, never within one sum.** Each lane computes one output and sees its terms

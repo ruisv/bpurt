@@ -403,6 +403,8 @@ can crash the kernel.
     allowed), Linear (f32, f16), LayerNorm and LayerNormNoAffine (f32, f16, over any axes);
   - quantize / dequantize, the per-row dynamic BlockQuantize and the int8
     BlockQuantizedTransRhsMatmul;
+  - Sort (f32, f16, s8, s16, s32, s64, along any axis; equal values, ±0 and NaNs end up where
+    the vendor's kernel puts them);
   - Cast, ReduceSum, Softmax, Resize2dBilinearNHWC, Greater, ScatterND, GatherND, and nodes that
     only re-view bytes.
 
@@ -417,9 +419,9 @@ can crash the kernel.
 - **Quantised tensors**: the s16 inputs, caches and logits from the vendor's LLM toolchain, with
   the scales libdnn gives.
 - **SPU calls**: BPU nodes that call code on the SPU, the RISC-V core inside the BPU (where the
-  compiler puts TopK and Sort). The BPU firmware loads and links that code; bpurt hands it a copy
-  of the code and the two tables it needs, byte for byte as the vendor runtime builds them. nash-m
-  and nash-p files. On the S600 every core gets a copy of its own, as from the vendor runtime: each
+  compiler puts TopK, and Sort in files from toolchain 4.4.8; from 4.7.5 on, Sort is on the CPU).
+  The BPU firmware loads and links that code; bpurt hands it a copy of the code and the two tables
+  it needs, byte for byte as the vendor runtime builds them. nash-m and nash-p files. On the S600 every core gets a copy of its own, as from the vendor runtime: each
   core's firmware links the copy it runs for the addresses that core sees.
 - **File descriptions**: the configuration the vendor's LLM toolchain embeds in a language model
   (JSON, up to megabytes) — what `hbDNNGetHBMDesc` returns — is read by
@@ -455,6 +457,7 @@ tensors, min of 3; not under the timing lock, so indicative):
 | f16 Linear 4304×1152 (SigLIP) | 5697 ms | **387 ms** |
 | BlockQuantize | 9.0 ms | **0.56 ms** |
 | block-quantized MatMul | 14.0 ms | **0.86 ms** |
+| Sort, a row of 5000 f32 (toolchain 4.7.5) | 0.55 ms | **0.06 ms** |
 
 **Through BCDL** (inference, median, the three runtimes alternating back to back; "libdnn" is the vendor's as shipped, which BCDL gives its own CPU kernels by default):
 

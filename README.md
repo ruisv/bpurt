@@ -360,6 +360,7 @@ sudo bputop       # 看得到所有进程的 BPU 内存（普通用户只看得�
   - MatMul（f32；二维、多维时前导维折成一个 batch，可以 batch 广播）、Linear（f32、f16）、
     LayerNorm 和 LayerNormNoAffine（f32、f16，任意归约轴）；
   - quantize / dequantize、按行动态量化的 BlockQuantize 和 int8 的 BlockQuantizedTransRhsMatmul；
+  - Sort（f32、f16、s8、s16、s32、s64，任意轴；相等的值、±0 和 NaN 排到哪里都与厂商的核相同）；
   - Cast、ReduceSum、Softmax、Resize2dBilinearNHWC、Greater、ScatterND、GatherND，以及只改视图的节点。
 
   每个核的结果都与厂商自己的核逐位相同；厂商的核会越界读写的地方（索引越界），bpurt 抛出
@@ -368,10 +369,10 @@ sudo bputop       # 看得到所有进程的 BPU 内存（普通用户只看得�
 - **图像输入**：NV12 的亮度、色度两个平面，行距在运行时给，可以直接用解码器或相机放帧的地方。
   S100 / S100P 的文件要求 32 字节对齐，S600 的要求 64 字节。
 - **量化张量**：厂商 LLM 工具链产出的 s16 输入、缓存和 logits，scale 与 libdnn 给出的一致。
-- **SPU 调用**：BPU 节点调用 SPU（BPU 里的 RISC-V 核，编译器把 TopK、Sort 放在那里）上的代码。代码
-  由 BPU 固件装载和链接，bpurt 给它备好代码的拷贝和两张表，与厂商运行时生成的逐字节相同。支持 nash-m
-  和 nash-p 的文件。S600 上每个核各有一份拷贝，与厂商运行时一样：每个核的固件按这个核看到的地址链接
-  它要运行的那一份。
+- **SPU 调用**：BPU 节点调用 SPU（BPU 里的 RISC-V 核，编译器把 TopK 放在那里；工具链 4.4.8 也把 Sort
+  放在那里，4.7.5 起 Sort 在 CPU 上）上的代码。代码由 BPU 固件装载和链接，bpurt 给它备好代码的拷贝和
+  两张表，与厂商运行时生成的逐字节相同。支持 nash-m 和 nash-p 的文件。S600 上每个核各有一份拷贝，与厂商
+  运行时一样：每个核的固件按这个核看到的地址链接它要运行的那一份。
 - **文件描述**：厂商 LLM 工具链嵌在语言模型里的配置（JSON，可达数 MB），即 `hbDNNGetHBMDesc` 返回
   的内容，`Model::fileDescription()` 不加载文件就能读出。
 
@@ -404,6 +405,7 @@ BCDL 的模型）的输出都与 libdnn 逐位相同。
 | f16 Linear 4304×1152（SigLIP） | 5697 ms | **387 ms** |
 | BlockQuantize | 9.0 ms | **0.56 ms** |
 | 分块量化 MatMul | 14.0 ms | **0.86 ms** |
+| Sort，一行 5000 个 f32（工具链 4.7.5） | 0.55 ms | **0.06 ms** |
 
 **经 BCDL**（推理耗时，中位数，三种运行时交替背靠背；“libdnn”是厂商原样，BCDL 默认给它加自己的 CPU 核）：
 
