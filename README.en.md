@@ -68,6 +68,9 @@ bytes libdnn gives.
 - **Zero copy** — a decoder's or the camera's frames (memory from the vendor's hb_mem
   allocators) are bound to a graph as they are with `Buffer::wrap()`; a `cv::Mat` or a numpy
   array can live in BPU memory, written in place by OpenCV and read in place by the graph.
+- **A small BLAS** — `bpurt::ops` multiplies int8 matrices of any size on the tensor engine, every
+  element the exact int32 sum: 2048³ in 2.3 ms, 10.7x the CPU kernel on six cores and 41x numpy's float32 matmul; from 512³ on the BPU is the faster. The board cannot compile, so it uses a pack of tile graphs
+  compiled offline and installed with the library.
 - **Tools** — `bpurt-run` describes a model and times it; `bputop` shows the BPU's load, memory
   and the processes holding it; `BPURT_TRACE` records a timeline for Perfetto.
 - **No guessing** — anything it does not recognise is refused at load, with the reason;
@@ -323,6 +326,27 @@ g.run(o);                                     // o.clean_inputs = true: write th
   `invalidate` after the BPU wrote and before the CPU reads (`run()` does both for the tensors
   bound to the graph, as `RunOptions` says).
 
+### Matrix multiply: bpurt::ops
+
+```cpp
+#include <bpurt/ops.h>
+bpurt::ops::gemmS8S32(M, N, K, A, lda, B, ldb, C, ldc);   // int8 x int8 -> exact int32
+```
+
+```python
+c = bpurt.ops.gemm_s8(a, b)          # numpy int8 -> int32; bpurt.ops.last() says where it ran and how long it took
+```
+
+The board has no compiler, so the BPU half is 32 tile graphs compiled offline (`ops/gemm_nashm.hbm`,
+1 MB, installed in `<prefix>/share/bpurt/ops`). Any M × K × N is served by tiling: A and B are copied
+into BPU memory block by block (zero-padded), the tiles run back to back on the BPU while the CPU
+copies finished ones into C, and the sums over K past the largest tile are added on the CPU. Sizes
+the BPU would not win run on the CPU (an int8 dot-product kernel on every core); `Auto` picks the
+faster one from the tiles' measured times. Every element is the exact sum, on either device. Only
+on the S100 / S100P: the S600's tensor engine keeps about 16 significant bits once a sum passes
+2^16, so it cannot give exact results, and every call there runs on the CPU. Numbers are under
+[Benchmarks](#benchmarks).
+
 ### Several cores (S600)
 
 Graphs compiled for several cores take cores 0..n-1 by themselves. A graph compiled for one core
@@ -391,6 +415,7 @@ can crash the kernel.
 | `BPURT_CPU_THREADS=n` | threads for CPU nodes, the caller included (at most 16); `GraphOptions::cpu_threads` comes first |
 | `BPURT_REFUSE=a.hbm:b.hbm` | refuse the files listed (compared by real path), to test how a program copes with a file bpurt cannot run |
 | `BPURT_TASK_RING=1` | every graph holds one BPU task per core and points it at each node's descriptor as the node is submitted: fewer task ids held (1022 on a board, shared by every process), about 9 µs more per node and core. Unset, each node keeps a task of its own, and a graph falls back to this when the board has too few ids left |
+| `BPURT_OPS_DIR=dir` | where `bpurt::ops` looks for its kernel pack (`gemm_<march>.hbm`) before `<libdir>/../share/bpurt/ops` |
 
 ## What it runs
 
@@ -501,6 +526,36 @@ exactly a quarter of the runs, outputs bit-identical, and the throughput of hand
 | BPU memory | 17711 MiB | **13476 MiB** (−24%) |
 | a turn with a 970-token prompt | 20.2 s | **12.7 s** |
 
+**int8 matrix multiply** (`bpurt::ops`, every element the exact int32 sum), the whole call — copies
+into and out of BPU memory included — median, against `bpurt::ops`' own CPU kernel on all six cores;
+`Device::Auto` picked the faster one in every row:
+
+| M × K × N | CPU, 6 threads | BPU | |
+|---|---|---|---|
+| 384 × 384 × 384 | 0.20 ms | 0.26 ms | the CPU is used |
+| 512 × 512 × 512 | 0.47 ms | **0.29 ms** | 1.6× |
+| 1024 × 1024 × 1024 | 3.30 ms | **0.68 ms** | 4.8× |
+| 2048 × 2048 × 2048 | 24.9 ms | **2.33 ms** | 10.7× |
+| 4096 × 4096 × 4096 | 196 ms | **13.7 ms** | 14.3× |
+| 32 × 4096 × 4096 | 7.07 ms | **1.65 ms** | 4.3× |
+| 128 × 4096 × 4096 | 11.6 ms | **1.71 ms** | 6.8× |
+| 512 × 4096 × 4096 | 29.5 ms | **2.82 ms** | 10.4× |
+| 4096 × 4096 × 128 | 7.38 ms | **1.45 ms** | 5.1× |
+| 4096 × 256 × 4096 | 23.1 ms | **4.90 ms** | 4.7× |
+
+Single tiles reach 16 TOPS (2048 × 1536 × 2048 in 0.81 ms); a whole 4096³ call, copies included,
+10 TOPS. The first call that uses the BPU in a process also opens the driver, about 0.7 s, as any
+model does.
+
+Against numpy on the same board (Python, median; numpy's float32 matmul goes through its BLAS and is
+exact only while every sum stays below 2^24, its int32 matmul has no BLAS):
+
+| M × K × N | numpy int32 `@` | numpy float32 `@` | `bpurt.ops`, CPU | `bpurt.ops`, BPU |
+|---|---|---|---|---|
+| 512³ | 331 ms | 1.74 ms | 0.49 ms | **0.36 ms** |
+| 1024³ | 4956 ms | 12.6 ms | 3.35 ms | **0.76 ms** |
+| 2048³ | — | 96.6 ms | 25.0 ms | **2.34 ms** |
+| 4096³ | — | 765 ms | 201 ms | **17.1 ms** |
 Numbers for more models (the official LLM 2.0 packages among them) are in [BLLM](https://github.com/ruisv/bllm)'s changelog.
 
 To reproduce on the board: `bpurt-run perf` times one model; `tests/board_test.sh`, after the
@@ -553,6 +608,12 @@ is found, the Python package. CMake options:
 
 Without libbpu (off the board, say) only `bputop` is built, with a warning.
 
+The kernel pack of `bpurt::ops` (`ops/gemm_nashm.hbm` and its manifest `.json`) is installed into
+`<prefix>/share/bpurt/ops`; to run from the build tree, set `BPURT_OPS_DIR=ops`. The pack is made on
+the convert host by `tools/ops/gen_gemm.py` (the same toolchain makes the same bytes) and timed on the
+board by `tools/ops/time_pack.py`, which writes each tile's time into the manifest; see
+[`CONTRIBUTING.md`](CONTRIBUTING.md).
+
 Other projects use `find_package(bpurt)` and link `bpurt::bpurt`, or pkg-config `bpurt`. The CMake
 package is compatible within a minor version: a program built for 0.2 takes a 0.2.x library.
 
@@ -570,6 +631,7 @@ All on the board. The acceptance line: byte for byte what the vendor runtime, li
 | `bpurt_reset_test` | a run made to fail with a timeout; after `reset()` the outputs are bit-identical to before and memory is unchanged |
 | `bpurt_opencv_test` | `cv::Mat` in BPU memory: allocation, ROIs, pixels written in place by OpenCV and bound to a graph, bit-identical to copied pixels |
 | `bpurt_kernels_vs_stock` | the CPU kernels against the vendor's, called directly (needs the vendor's CPU kernel headers) |
+| `bpurt_ops_test` | `bpurt::ops`'s int8 matrix multiply: both devices against an int64 reference, element for element (random values, ±128 extremes, sizes off the tile grid, misaligned rows, K cut into chunks, int32 wrap-around), plus timing and a sweep for the CPU / BPU crossover |
 | `bpurt_desc_dump` | writes the task descriptors built for a graph without running it, or compares them byte for byte with ones another runtime built |
 | `tests/test_python.py` | the Python package; with `BPURT_REF_PYTHON` (a Python that has the vendor's `hbm_runtime`), every output element against libdnn |
 

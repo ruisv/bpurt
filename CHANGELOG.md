@@ -15,6 +15,49 @@ version may change the ABI: the library's soname carries major and minor (`libbp
 ## [Unreleased]
 
 ### Added
+- **`bpurt::ops`: int8 matrix multiply on the BPU's tensor engine, every element the exact int32
+  sum** (`include/bpurt/ops.h`; Python `bpurt.ops.gemm_s8(a, b)`). `gemmS8S32(M, N, K, A, lda, B,
+  ldb, C, ldc)` takes any sizes, any alignment, ordinary or BPU memory. The board has no compiler,
+  so the BPU half is a pack of 32 tile graphs compiled offline (`ops/gemm_nashm.hbm`, 1.0 MB,
+  installed in `<prefix>/share/bpurt/ops`; `tools/ops/gen_gemm.py` makes it again byte for byte):
+  squares of 2048, 1024 and 512, short-and-wide and tall-and-narrow tiles, each for a ladder of K up
+  to 8192. A call uses one tile shape: A and B are copied into BPU memory block by block,
+  zero-padded, while the tile before runs; two tiles are in flight, and the CPU copies finished
+  tiles into C and adds the sums over K past the largest tile. Sizes the BPU would not win run on
+  a new CPU kernel (the int8 dot product, every core). `Device::Auto` picks from an estimate built
+  on each tile's measured time; `lastGemm()` says what a call did and where its time went.
+  - Exact on both devices: `bpurt_ops_test check` compares every element with an int64 reference —
+    random values, ±128 extremes, sizes off the tile grid, misaligned rows, K cut into up to 18
+    chunks, K = 131071 (the largest whose sums cannot overflow) and past it, where both devices wrap
+    alike.
+  - RDK S100P, the whole call, median, against the new CPU kernel on six cores (`Auto` picked the
+    faster device in every row; the crossover is near 448³):
+
+    | M × K × N | CPU, 6 threads | BPU | |
+    |---|---|---|---|
+    | 384 × 384 × 384 | 0.20 ms | 0.26 ms | the CPU is used |
+    | 512 × 512 × 512 | 0.47 ms | **0.29 ms** | 1.6× |
+    | 1024 × 1024 × 1024 | 3.30 ms | **0.68 ms** | 4.8× |
+    | 2048 × 2048 × 2048 | 24.9 ms | **2.33 ms** | 10.7× |
+    | 4096 × 4096 × 4096 | 196 ms | **13.7 ms** | 14.3× |
+    | 32 × 4096 × 4096 | 7.07 ms | **1.65 ms** | 4.3× |
+    | 128 × 4096 × 4096 | 11.6 ms | **1.71 ms** | 6.8× |
+    | 512 × 4096 × 4096 | 29.5 ms | **2.82 ms** | 10.4× |
+    | 4096 × 4096 × 128 | 7.38 ms | **1.45 ms** | 5.1× |
+    | 4096 × 256 × 4096 | 23.1 ms | **4.90 ms** | 4.7× |
+
+    numpy on the same board: 2048³ in float32 (through its BLAS, exact only below 2^24) 96.6 ms,
+    1024³ in int32 4956 ms; `bpurt.ops.gemm_s8` 2.34 ms and 0.76 ms.
+  - Not on the S600. Its tensor engine keeps about 16 significant bits once a sum passes 2^16
+    (measured with s32 and f32 outputs alike; constant inputs still come out exact), so it cannot
+    give exact int32 sums; there `gemmS8S32` runs on the CPU cores (2048³ in 9.1 ms on 16 threads).
+  - Not built, and why:
+    - convolution: the BPU is fast at it as a graph compiled for the layer, which hb_compile already
+      makes. Through im2col a 128 × 128 × 64 3×3 layer becomes a 16384 × 576 × 64 product: 2.1 ms on
+      the BPU against 2.6 ms on the CPU, before the im2col itself;
+    - element-wise operations, transposes and reductions: the BPU reads and writes memory no faster
+      than four CPU cores, and every run costs about 0.15 ms;
+    - s8 or f32 outputs: a scale is compiled into the graph; convert the exact s32 instead.
 - **A graph that needs more BPU task ids than the board has left still runs.** Every BPU node
   keeps a libbpu task for each core it runs on, configured once. The ids behind tasks are 1022
   for every process on a board, and a graph compiled for four cores with many nodes takes

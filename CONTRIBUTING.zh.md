@@ -46,6 +46,7 @@ include/bpurt/   公共头文件
   status.h         从 /proc 和 sysfs 读 BPU 内存和负载（只用标准库）
   trace.h          时间线
   opencv.h         BPU 内存里的 cv::Mat（只有头文件）
+  ops.h            张量引擎上的 int8 矩阵乘（bpurt::ops）
   dnn_compat.h     由 TensorInfo 填 hbDNNTensorProperties（只有头文件）
 src/
   hbm_file.*       .hbm 读取（ELF + FlatBuffers；字段编号是从许多文件里摸清的）
@@ -63,8 +64,11 @@ src/
   stream.cc        流、事件、device()
   trace.cc         时间线的写出
   status.cc        bpuMemory()、bpuStatus()
-python/          bpurt_py.cc（nanobind）和 bpurt/__init__.py（numpy 辅助函数）
-tools/           bpurt_run.cc（bpurt-run）、bputop.cc
+  ops_gemm.cc      bpurt::ops：核包、CPU / BPU 的选择、tile 流水线
+  ops_cpu.cc       bpurt::ops 的 CPU 部分：int8 点积核，以及 tile 前后的拷贝
+python/          bpurt_py.cc（nanobind）、bpurt/__init__.py（numpy 辅助函数）、bpurt/ops.py
+tools/           bpurt_run.cc（bpurt-run）、bputop.cc；ops/：核包的生成和计时脚本
+ops/             bpurt::ops 的核包（gemm_nashm.hbm 及其清单），安装到 share/bpurt/ops
 tests/           板上测试（见下）
 cmake/           包配置、pkg-config 和 version.h 模板；FindHobot（只给测试用）
 docs/            API.md、CPP_API.md（及 .zh.md）：Python 和 C++ 参考
@@ -166,7 +170,23 @@ tests/board_test.sh "model.hbm:graph[,graph2]" ...
 | `bpurt_reset_test` | `<model.hbm> [graph] [--cycles N]` | 超时远小于图运行时间的一次运行失败，图变成 `broken()`；`reset()` 让它恢复，下一次运行与第一次的输出逐位相同；最后 BPU 内存和任务不变 |
 | `bpurt_opencv_test` | `<带 NV12 输入的 model.hbm>` | `bpurt::cv::mat()` 建的 Mat 及其 ROI 能在所在 Buffer 里找到，内存随最后一个 Mat 释放；把分配器设为默认后 OpenCV 自己建的 Mat 也在 BPU 内存里；OpenCV 把图像转换进绑给图的 Mat，与拷贝像素的输出相同，Y 平面是更宽的帧里的 ROI 时也一样 |
 | `bpurt_kernels_vs_stock` | `[--time]` | 每个 CPU 核与厂商自己的核在同样的张量上对比，填充区也一样；必须拒绝的情形确实被拒绝；越界的索引抛出异常。`--time` 附上每个的时间（3 次取最小；不在锁下，仅供参考） |
+| `bpurt_ops_test` | `check`、`time M K N [n [threads]]` 或 `sweep [threads]`；在构建目录里跑时设 `BPURT_OPS_DIR=ops` | `check`：`gemmS8S32` 在 CPU 和 BPU 上分别与 int64 参照比较（全部元素，最大的几例抽查 516 个）：随机值、±128 极值、不在 tile 网格上的尺寸、带填充的未对齐行、K 切成多段、K 为 131071 及更大（两种设备回绕得一样）；C 的 M × N 窗口以外一个字节都不写；错误参数抛异常；没有核包时 `Device::Bpu` 抛异常。有任何不同就以 1 退出。`time` / `sweep`：两种设备上的中位数和估计值（JSON 行） |
 | `bpurt_desc_dump` | `<model.hbm> <graph> <out dir> [--strides I=S0,S1,...] [--like FILE [--node K]]`，或 `<model.hbm> <graph> --against FILE...` | 不需要 BPU，用虚构的地址写出 bpurt 生成的任务描述符（及 SPU 表）；或与从另一个运行时抓到的描述符逐字节比较。还检查原地修改出来的描述符与直接生成的相同 |
+
+**`bpurt::ops` 的核包。** 板上不能编译，所以 `ops/gemm_<march>.hbm` 在装有厂商 OpenExplorer 工具链（hbdk4）
+的 x86 机器上生成，再到板上计时：
+
+```bash
+# 在转换机上，OpenExplorer 容器里
+python3 tools/ops/gen_gemm.py out nash-m            # 写出 out/gemm_nashm.hbm 和 out/gemm_nashm.json
+# 在 RDK S100P 上，性能模式，BPU 上没有别的任务
+python3 tools/ops/time_pack.py out/gemm_nashm.json  # 把每个 tile 的中位数写进清单的 "ms"
+```
+
+同一版工具链生成的文件逐字节相同，清单里记着它的 sha256。生成器拒绝把节点放到张量引擎以外的 tile，以及
+张量不是普通行主序的 tile；新核包提交前 `bpurt_ops_test check` 必须通过。耗时陡增的 tile 形状不要收（比相邻
+形状多要很多 scratch 的 tile 会溢出到 DDR；`bpurt-run info` 能看到 scratch）。没有 nash-p 的核包：S600 的
+张量引擎保不住 int32 和的精确。
 
 **`tests/test_python.py`** —— Python 包：
 

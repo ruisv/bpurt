@@ -59,6 +59,8 @@ conda install -c https://mirrors.ruis.ai/conda -c conda-forge bpurt
   自动分摊。
 - **零拷贝** —— 解码器、相机的帧（厂商 hb_mem 分配器的内存）用 `Buffer::wrap()` 直接绑给图；
   `cv::Mat` 和 numpy 数组可以就放在 BPU 内存里，OpenCV 原地写，图原地读。
+- **一个小 BLAS** —— `bpurt::ops` 在张量引擎上做任意尺寸的 int8 矩阵乘，结果是精确的 int32 和：
+  2048³ 用 2.3 ms，是 6 个核上 CPU 核的 10.7 倍、numpy float32 矩阵乘的 41 倍；从 512³ 起 BPU 就更快。板上不能编译，所以用的是离线编好、随包安装的一包 tile 图。
 - **工具齐全** —— `bpurt-run` 看模型、测延迟和吞吐；`bputop` 看 BPU 负载、内存和占用它的进程；
   `BPURT_TRACE` 记录时间线，在 Perfetto 里看。
 - **不猜** —— 不认识的东西在加载时拒绝，并说明原因；`Model::describe()` 不加载文件就能告诉你每张
@@ -287,6 +289,24 @@ g.run(o);                                     // o.clean_inputs = true：先把 
 - 唯一要管的是 CPU 缓存：CPU 写完、BPU 读之前 `clean`，BPU 写完、CPU 读之前 `invalidate`
   （`run()` 按 `RunOptions` 替绑在图上的张量做这两件事）。
 
+### 矩阵乘：bpurt::ops
+
+```cpp
+#include <bpurt/ops.h>
+bpurt::ops::gemmS8S32(M, N, K, A, lda, B, ldb, C, ldc);   // int8 × int8 → 精确的 int32
+```
+
+```python
+c = bpurt.ops.gemm_s8(a, b)          # numpy int8 → int32；bpurt.ops.last() 说明在哪里跑、花了多久
+```
+
+板上没有编译器，所以 BPU 这一半是离线编好的 32 个 tile 图（`ops/gemm_nashm.hbm`，1 MB，装在
+`<prefix>/share/bpurt/ops`）。任意 M × K × N 都靠切块完成：A、B 按块拷进 BPU 内存（补零），各个 tile
+接连在 BPU 上跑，CPU 同时把算完的 tile 拷进 C，K 超过最大 tile 的部分在 CPU 上相加。BPU 赢不了的
+尺寸在 CPU 上算（int8 点积核，用满所有核）；`Auto` 按各 tile 实测的耗时估计，选更快的那个。每个元素都
+是精确的和，两种设备都一样。只用于 S100 / S100P：S600 的张量引擎在和超过 2^16 后只保留约 16 位有效
+数字，给不出精确结果，那里一律在 CPU 上算。实测数字见[性能基准](#性能基准)。
+
 ### 多核（S600）
 
 编给多个核的图自动占用 0..n-1 号核。编给单核的图，用 `GraphOptions::core` 指定在哪个核上跑
@@ -349,6 +369,7 @@ sudo bputop       # 看得到所有进程的 BPU 内存（普通用户只看得�
 | `BPURT_CPU_THREADS=n` | CPU 节点的线程数（含调用线程，最多 16）；`GraphOptions::cpu_threads` 优先 |
 | `BPURT_REFUSE=a.hbm:b.hbm` | 把列出的文件当作不能运行（按真实路径比较），用来测试上层程序的回退路径 |
 | `BPURT_TASK_RING=1` | 每张图只占每个核一个 BPU 任务，提交每个节点时再指向它的描述符；占的任务 ID 少（全板 1022 个，所有进程共用），每个节点每个核多约 9 µs。不设时每个节点常驻一个任务，任务 ID 不够时自动改用这种方式 |
+| `BPURT_OPS_DIR=dir` | `bpurt::ops` 先在这里找核包（`gemm_<march>.hbm`），再找 `<libdir>/../share/bpurt/ops` |
 
 ## 支持范围
 
@@ -447,6 +468,34 @@ BCDL 的模型）的输出都与 libdnn 逐位相同。
 | BPU 内存 | 17711 MiB | **13476 MiB**（−24%） |
 | 970 token 提示的一轮对话 | 20.2 s | **12.7 s** |
 
+**int8 矩阵乘**（`bpurt::ops`，每个元素都是精确的 int32 和），整个调用——包括拷进拷出 BPU 内存——的中位数，
+对比 `bpurt::ops` 自己用满 6 个核的 CPU 核；每一行 `Device::Auto` 都选中了更快的那个：
+
+| M × K × N | CPU，6 线程 | BPU | |
+|---|---|---|---|
+| 384 × 384 × 384 | 0.20 ms | 0.26 ms | 用 CPU |
+| 512 × 512 × 512 | 0.47 ms | **0.29 ms** | 1.6× |
+| 1024 × 1024 × 1024 | 3.30 ms | **0.68 ms** | 4.8× |
+| 2048 × 2048 × 2048 | 24.9 ms | **2.33 ms** | 10.7× |
+| 4096 × 4096 × 4096 | 196 ms | **13.7 ms** | 14.3× |
+| 32 × 4096 × 4096 | 7.07 ms | **1.65 ms** | 4.3× |
+| 128 × 4096 × 4096 | 11.6 ms | **1.71 ms** | 6.8× |
+| 512 × 4096 × 4096 | 29.5 ms | **2.82 ms** | 10.4× |
+| 4096 × 4096 × 128 | 7.38 ms | **1.45 ms** | 5.1× |
+| 4096 × 256 × 4096 | 23.1 ms | **4.90 ms** | 4.7× |
+
+单个 tile 最高 16 TOPS（2048 × 1536 × 2048 用 0.81 ms）；整个 4096³ 调用连拷贝在内 10 TOPS。进程里第一次用到 BPU
+的调用还要打开驱动，约 0.7 s，与加载任何模型一样。
+
+与同一块板上的 numpy 对比（Python，中位数；numpy 的 float32 矩阵乘走它的 BLAS，只有每个和都小于 2^24
+时才精确；int32 矩阵乘没有 BLAS）：
+
+| M × K × N | numpy int32 `@` | numpy float32 `@` | `bpurt.ops`，CPU | `bpurt.ops`，BPU |
+|---|---|---|---|---|
+| 512³ | 331 ms | 1.74 ms | 0.49 ms | **0.36 ms** |
+| 1024³ | 4956 ms | 12.6 ms | 3.35 ms | **0.76 ms** |
+| 2048³ | — | 96.6 ms | 25.0 ms | **2.34 ms** |
+| 4096³ | — | 765 ms | 201 ms | **17.1 ms** |
 更多模型（官方 LLM 2.0 包等）的数字见 [BLLM](https://github.com/ruisv/bllm) 的更新日志。
 
 在板上复现：`bpurt-run perf` 测单个模型；`tests/board_test.sh` 在比较之后给两种运行时计时，每种
@@ -498,6 +547,11 @@ Python 包。CMake 选项：
 
 找不到 libbpu 时（比如不在板上）只构建 `bputop`，并给出一条警告。
 
+`bpurt::ops` 的核包（`ops/gemm_nashm.hbm` 和它的清单 `.json`）随安装放进 `<prefix>/share/bpurt/ops`；
+在构建目录里直接跑时设 `BPURT_OPS_DIR=ops`。核包在转换机上用 `tools/ops/gen_gemm.py` 生成（同样的工具链
+生成的文件逐字节相同），再在板上用 `tools/ops/time_pack.py` 把每个 tile 的实测耗时写进清单，见
+[`CONTRIBUTING.zh.md`](CONTRIBUTING.zh.md)。
+
 其他工程用 `find_package(bpurt)` 后链接 `bpurt::bpurt`，或者用 pkg-config `bpurt`。CMake 包按次版本
 兼容：0.2 的程序要 0.2.x 的库。
 
@@ -515,6 +569,7 @@ Python 包。CMake 选项：
 | `bpurt_reset_test` | 故意超时让一次运行失败，`reset()` 后输出与之前逐位相同，内存不变 |
 | `bpurt_opencv_test` | BPU 内存里的 `cv::Mat`：分配、ROI、OpenCV 原地写入后绑给图，与拷贝像素的结果逐位相同 |
 | `bpurt_kernels_vs_stock` | CPU 核与厂商的核直接对比（需要厂商的 CPU 核头文件） |
+| `bpurt_ops_test` | `bpurt::ops` 的 int8 矩阵乘：两种设备的结果与 int64 参照逐元素相同（随机、±128 极值、不在 tile 网格上的尺寸、未对齐的行、K 切成多段、int32 回绕），另有计时和 CPU / BPU 分界扫描 |
 | `bpurt_desc_dump` | 不运行，只输出生成的任务描述符，或与另一个运行时抓到的描述符逐字节比较 |
 | `tests/test_python.py` | Python 包。设了 `BPURT_REF_PYTHON`（带厂商 `hbm_runtime` 的 Python）时，逐元素与 libdnn 对比 |
 

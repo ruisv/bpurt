@@ -15,7 +15,7 @@ source of truth); the names map 1:1, Python snake_case ⇄ C++ camelCase.
 - [Image inputs](#image-inputs-strides-given-at-run-time)
 - [Streams and events](#streams-and-events) · [Several cores](#several-cores-s600)
 - [Device, memory and load](#device-memory-and-load) · [Timeline](#timeline) ·
-  [Priority](#priority)
+  [Priority](#priority) · [Matrix multiply (bpurt.ops)](#matrix-multiply-bpurtops)
 - [Environment variables](#environment-variables) ·
   [What the Python package leaves out](#what-the-python-package-leaves-out)
 
@@ -490,13 +490,72 @@ queueing behind other work on the core included.
 - **`bpurt.priority_from_ucp(ucp_priority) -> int`** — the libbpu priority for a hobot UCP priority
   (0..255), as libdnn maps it: 255 → 2, 254 → 1, anything below → 0.
 
+## Matrix multiply (bpurt.ops)
+
+`bpurt.ops` multiplies int8 matrices on the BPU's tensor engine; every element of the result is the
+exact int32 sum. The BPU half is a pack of tile graphs compiled offline and installed with the
+package (there is no compiler on the board); any size is served by tiling, and sizes the BPU would
+not win run on the CPU (the int8 dot product, every core). Only on the RDK S100 / S100P: the S600's
+tensor engine does not keep int32 sums exact, so there every call runs on the CPU.
+
+```python
+import numpy as np, bpurt
+a = np.random.randint(-128, 128, (2048, 2048), np.int8)
+b = np.random.randint(-128, 128, (2048, 2048), np.int8)
+c = bpurt.ops.gemm_s8(a, b)                  # int32; equal to a.astype(np.int64) @ b
+bpurt.ops.last()                             # {'device': 'bpu', 'tile': 'gemm_s8s32_1024x2048x1024', ...}
+```
+
+- **`bpurt.ops.gemm_s8(a, b, out=None, device="auto", threads=0) -> np.ndarray`** — `a @ b` for an
+  int8 `M × K` `a` and `K × N` `b`: an int32 `M × N` array. Exact up to K = 131071; past it the sums
+  wrap modulo 2^32 (on both devices). `device`: `"auto"` (the faster one, by the estimate),
+  `"bpu"` (`bpurt.Error` without the pack) or `"cpu"`. `out`: an int32 `M × N` array to write
+  into. `threads`: CPU threads, 0 for `BPURT_CPU_THREADS` or else every core (at most 16). Arrays in
+  ordinary or BPU memory alike; rows must be contiguous (other layouts are copied first). Releases
+  the GIL; calls from several threads take turns on the BPU.
+- **`bpurt.ops.last() -> dict`** — what this thread's last call did: `device`, `tile` (the tile
+  graph), `launches`, `estimate_ms`, `total_ms`, `bpu_ms`, and where the rest went: `stage_ms`
+  (copying `a` and `b` into BPU memory), `store_ms` (copying tiles into the result), `wait_ms`.
+- **`bpurt.ops.estimate(m, k, n, threads=0) -> dict`** — the estimate `"auto"` decides on, without
+  running: `bpu_ms` (`inf` without the pack), `cpu_ms`, `tile`, `launches`.
+- **`bpurt.ops.kernels() -> dict`** — the pack: `found`, `path`, `march`, `bytes`, `tiles`
+  (`graph`, `m`, `k`, `n`, `ms` — one run, as measured when the pack was made) and `why_not` when
+  it is missing. Looked for in `$BPURT_OPS_DIR`, then `<libdir>/../share/bpurt/ops`.
+- **`bpurt.ops.release_buffers()`** — free the BPU memory kept between calls.
+
+On an RDK S100P (median, six CPU threads, random int8, `bpurt.ops` against numpy on the same board):
+
+| M × K × N | CPU, 6 threads | BPU | |
+|---|---|---|---|
+| 384 × 384 × 384 | 0.20 ms | 0.26 ms | the CPU is used |
+| 512 × 512 × 512 | 0.47 ms | **0.29 ms** | 1.6× |
+| 1024 × 1024 × 1024 | 3.30 ms | **0.68 ms** | 4.8× |
+| 2048 × 2048 × 2048 | 24.9 ms | **2.33 ms** | 10.7× |
+| 4096 × 4096 × 4096 | 196 ms | **13.7 ms** | 14.3× |
+| 32 × 4096 × 4096 | 7.07 ms | **1.65 ms** | 4.3× |
+| 128 × 4096 × 4096 | 11.6 ms | **1.71 ms** | 6.8× |
+| 512 × 4096 × 4096 | 29.5 ms | **2.82 ms** | 10.4× |
+| 4096 × 4096 × 128 | 7.38 ms | **1.45 ms** | 5.1× |
+| 4096 × 256 × 4096 | 23.1 ms | **4.90 ms** | 4.7× |
+
+Against numpy on the same board (Python, median; numpy's float32 matmul goes through its BLAS and is
+exact only while every sum stays below 2^24, its int32 matmul has no BLAS):
+
+| M × K × N | numpy int32 `@` | numpy float32 `@` | `bpurt.ops`, CPU | `bpurt.ops`, BPU |
+|---|---|---|---|---|
+| 512³ | 331 ms | 1.74 ms | 0.49 ms | **0.36 ms** |
+| 1024³ | 4956 ms | 12.6 ms | 3.35 ms | **0.76 ms** |
+| 2048³ | — | 96.6 ms | 25.0 ms | **2.34 ms** |
+| 4096³ | — | 765 ms | 201 ms | **17.1 ms** |
+
 ## Environment variables
 
 | Variable | Effect |
 |---|---|
 | `BPURT_TRACE=file.json` | record the whole process's timeline, written at exit |
 | `BPURT_TRACE_MAX=n` | the most events a timeline records (default 2,000,000; noted in the file when reached) |
-| `BPURT_CPU_THREADS=n` | threads for CPU nodes when `cpu_threads` is 0 (at most 16) |
+| `BPURT_CPU_THREADS=n` | threads for CPU nodes when `cpu_threads` is 0 (at most 16); also for `bpurt.ops` when `threads` is 0 |
+| `BPURT_OPS_DIR=dir` | where `bpurt.ops` looks for its kernel pack before `<libdir>/../share/bpurt/ops` |
 | `BPURT_REFUSE=a.hbm:b.hbm` | refuse the files listed (by real path) with the reason "listed in BPURT_REFUSE", to test a program's way around a file bpurt cannot run |
 | `BPURT_TASK_RING=1` | every graph holds one BPU task per core instead of one per node and core: fewer of the board's 1022 task ids held, about 9 µs more per node and core. Unset, a graph falls back to it by itself when the board has too few ids left |
 

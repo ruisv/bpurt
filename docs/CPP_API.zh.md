@@ -14,6 +14,7 @@ C++ 库（命名空间 `bpurt`）的完整参考。[`include/bpurt/`](../include
 - `status.h`：[BPU 内存与负载](#bpu-内存与负载)
 - `trace.h`：[时间线](#时间线)
 - `opencv.h`：[OpenCV](#opencv)
+- `ops.h`：[BPU 上的矩阵乘](#bpu-上的矩阵乘opsh)
 - `dnn_compat.h`：[hbDNN 张量属性](#hbdnn-张量属性)
 - [环境变量](#环境变量) · [命令行工具](#命令行工具)
 
@@ -101,7 +102,7 @@ const char* version();   // 运行时加载的库的版本，"major.minor.patch"
 #define BPURT_VERSION        "0.2.1"   // 程序编译时对着的版本
 #define BPURT_VERSION_MAJOR  0
 #define BPURT_VERSION_MINOR  2
-#define BPURT_VERSION_PATCH  0
+#define BPURT_VERSION_PATCH  1
 ```
 
 `version()` 是运行时实际加载的库，可能比程序编译时的 `BPURT_VERSION` 新。
@@ -716,6 +717,63 @@ cv::Mat wide = bpurt::cv::mat(H, W + 64, CV_8UC1);
 bpurt::cv::bindInput(g, 0, wide(cv::Rect(0, 0, W, H)));
 ```
 
+## BPU 上的矩阵乘（ops.h）
+
+`bpurt/ops.h` —— `bpurt::ops`，一个小 BLAS：在 BPU 的张量引擎上做 int8 矩阵乘，结果的每个元素都是精确的
+int32 和。板上没有编译器，所以 BPU 这一半是离线编好的一包 tile 图（`gemm_<march>.hbm`，装在
+`<prefix>/share/bpurt/ops`）；任意尺寸都靠切块完成，BPU 赢不了的尺寸在 CPU 上算。
+
+```cpp
+namespace bpurt::ops {
+enum class Device { Auto, Bpu, Cpu };
+struct GemmOptions { Device device = Device::Auto; int cpu_threads = 0; };
+
+void gemmS8S32(int64_t M, int64_t N, int64_t K, const int8_t* A, int64_t lda,
+               const int8_t* B, int64_t ldb, int32_t* C, int64_t ldc, const GemmOptions& o = {});
+
+struct GemmReport { Device device; std::string tile; int64_t launches;
+                    double estimate_ms, total_ms, bpu_ms, stage_ms, store_ms, wait_ms; };
+const GemmReport& lastGemm();            // 本线程上一次调用做了什么
+
+struct GemmKernels { bool found; std::string path, march, why_not; uint64_t bytes;
+                     struct Tile { std::string graph; int64_t m, k, n; double ms; };
+                     std::vector<Tile> tiles; };
+const GemmKernels& gemmKernels();        // 核包，第一次用到时加载
+
+struct GemmEstimate { double bpu_ms, cpu_ms; std::string tile; int64_t launches; };
+GemmEstimate estimateGemm(int64_t M, int64_t N, int64_t K, int cpu_threads = 0);
+
+void releaseGemmBuffers();               // 释放调用之间保留的 BPU 内存
+}
+```
+
+| | |
+|---|---|
+| `gemmS8S32` | `C[m][n] = Σ_k A[m][k] · B[k][n]`，行主序，行距以元素计（`lda ≥ K`、`ldb ≥ N`、`ldc ≥ N`）。K 不超过 131071 时精确；超过时两种设备都按 2^32 取模回绕。M、N、K 可以是任意 ≥ 0 的值，任意对齐，普通内存或 BPU 内存都行；C 不能与 A、B 重叠。线程安全：用 BPU 的调用轮流进行。尺寸为负、行距小于一行、或没有核包时指定 `Device::Bpu`，抛出 `Error` |
+| `GemmOptions::device` | `Auto`：估计更快的那个设备（没有核包时是 CPU）。`Bpu` / `Cpu`：指定的那个 |
+| `GemmOptions::cpu_threads` | CPU 核以及 BPU tile 前后拷贝用的线程数，含调用线程；0：取 `BPURT_CPU_THREADS`，否则用本进程能用的所有核（最多 16 个） |
+| `lastGemm()` | 在哪里跑的、用的 tile 图和运行次数、估计值，以及时间花在哪里：`stage_ms` 把 A、B 拷进 BPU 内存，`store_ms` 把算完的 tile 拷进 C，`wait_ms` 无事可做地等 BPU |
+| `gemmKernels()` | 核包：依次在 `$BPURT_OPS_DIR`、`<libdir>/../share/bpurt/ops` 里找本板能跑的 march 的 `gemm_<march>.hbm`，以及每个 tile 在打包时测得的单次耗时。找不到时 `why_not` 说明找过什么 |
+| `estimateGemm()` | `Auto` 据以选择的估计，不实际运行（没有核包时 `bpu_ms` 为无穷大） |
+
+一次调用在 BPU 上怎么跑：整个调用选定一种 tile 形状 `Tm × Kc × Tn`；C 切成 `Tm × Tn` 的块，K 切成每段
+`Kc`（最后一段用能装下剩余部分的最小 tile）。A 的每个行块、B 的每个列块在第一次被读到之前才拷进 BPU 内存
+（补零），这时 BPU 正在算前一个 tile；同时有两个 tile 在跑，一个在算时 CPU 把前一个拷进 C，并加到 K 前面
+各段已经留下的结果上。核包里有 32 个 tile：边长 2048、1024、512 的方块，矮宽型（128 和 256 行 × 2048
+列），高窄型（2048 行 × 128 和 256 列），每种都有一串 K，最大 8192。
+
+```cpp
+#include <bpurt/ops.h>
+
+std::vector<int8_t> A(M * K), B(K * N);
+std::vector<int32_t> C(M * N);
+bpurt::ops::gemmS8S32(M, N, K, A.data(), K, B.data(), N, C.data(), N);
+auto& r = bpurt::ops::lastGemm();   // r.device、r.tile、r.total_ms……
+```
+
+只用于 RDK S100 / S100P。S600 的张量引擎在和超过 2^16 之后只保留约 16 位有效数字（s32 和 f32 输出实测
+都是如此），给不出精确的 int32 和；在 S600 上 `gemmS8S32` 在 CPU 核上跑。
+
 ## hbDNN 张量属性
 
 `bpurt/dnn_compat.h` —— 用厂商的 `hbDNNTensorProperties` 形式描述 bpurt 的张量。对着 libdnn 写的代码从
@@ -741,7 +799,8 @@ void fillDnnProperties(const TensorInfo& t, hbDNNTensorProperties* p);
 |---|---|
 | `BPURT_TRACE=file.json` | 记录整个进程；退出时写出文件 |
 | `BPURT_TRACE_MAX=n` | 一次记录最多的事件数（默认 2,000,000） |
-| `BPURT_CPU_THREADS=n` | `GraphOptions::cpu_threads` 为 0 时 CPU 节点的线程数（最多 16） |
+| `BPURT_CPU_THREADS=n` | `GraphOptions::cpu_threads` 为 0 时 CPU 节点的线程数（最多 16）；`GemmOptions::cpu_threads` 为 0 时也用于 `bpurt::ops` |
+| `BPURT_OPS_DIR=dir` | `bpurt::ops` 先在这里找核包（`gemm_<march>.hbm`），再找 `<libdir>/../share/bpurt/ops` |
 | `BPURT_REFUSE=a.hbm:b.hbm` | 把列出的文件（按真实路径比较）当作不能运行，原因写 "listed in BPURT_REFUSE"：这样任何模型都能用来测试程序在 bpurt 不能跑某个文件时的退路（比如退回厂商运行时） |
 | `BPURT_TASK_RING=1` | 每张图只占每个核一个 BPU 任务，提交每个节点时再把它指向该节点的描述符，而不是每个节点每个核一个：全板 1022 个任务 ID 占得少（所有进程共用，libdnn 每次运行要占一张图的全部），每个节点每个核多约 9 µs。不设时，任务 ID 不够的图会自己改用这种方式 |
 

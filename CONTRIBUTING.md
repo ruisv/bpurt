@@ -49,6 +49,7 @@ include/bpurt/   public headers
   status.h         BPU memory and load from /proc and sysfs (standard library only)
   trace.h          the timeline
   opencv.h         cv::Mat in BPU memory (header-only)
+  ops.h            int8 matrix multiply on the tensor engine (bpurt::ops)
   dnn_compat.h     hbDNNTensorProperties from a TensorInfo (header-only)
 src/
   hbm_file.*       the .hbm reader (ELF + FlatBuffers; field numbers worked out from many files)
@@ -66,8 +67,11 @@ src/
   stream.cc        streams, events, device()
   trace.cc         the timeline writer
   status.cc        bpuMemory(), bpuStatus()
-python/          bpurt_py.cc (nanobind) and bpurt/__init__.py (numpy helpers)
-tools/           bpurt_run.cc (bpurt-run), bputop.cc
+  ops_gemm.cc      bpurt::ops: the kernel pack, the CPU / BPU choice, the tile pipeline
+  ops_cpu.cc       bpurt::ops on the CPU: the int8 dot-product kernel and the copies around the tiles
+python/          bpurt_py.cc (nanobind), bpurt/__init__.py (numpy helpers), bpurt/ops.py
+tools/           bpurt_run.cc (bpurt-run), bputop.cc; ops/: the kernel pack's generator and timer
+ops/             the kernel pack of bpurt::ops (gemm_nashm.hbm + its manifest), installed to share/bpurt/ops
 tests/           board tests (see below)
 cmake/           package config, pkg-config and version.h templates; FindHobot (tests only)
 docs/            API.md, CPP_API.md (and .zh.md): the Python and C++ references
@@ -172,7 +176,25 @@ The last line says `all bit-identical, all checks passed`, and the exit status i
 | `bpurt_reset_test` | `<model.hbm> [graph] [--cycles N]` | a run with a timeout far below the graph's time fails, leaves the graph `broken()`; `reset()` takes it back and the next run gives the first outputs bit for bit; BPU memory and tasks unchanged at the end |
 | `bpurt_opencv_test` | `<model.hbm with an NV12 input>` | Mats from `bpurt::cv::mat()` and their ROIs found in their Buffer, memory released with the last Mat; OpenCV's own Mats in BPU memory with the allocator as default; an image converted by OpenCV into Mats bound to the graph gives the outputs of copied pixels, also with the Y plane a ROI of a wider frame |
 | `bpurt_kernels_vs_stock` | `[--time]` | every CPU kernel against the vendor's own on the same tensors, padding included; cases that must be refused are refused; out-of-range indices throw. `--time` adds the time of each (min of 3; not under the lock, so indicative) |
+| `bpurt_ops_test` | `check`, `time M K N [n [threads]]` or `sweep [threads]`; `BPURT_OPS_DIR=ops` from the build tree | `check`: `gemmS8S32` on the CPU and on the BPU against an int64 reference (in full, or 516 spot checks on the largest): random values, ±128 extremes, sizes off the tile grid, misaligned rows with padding, K cut into chunks, K at 131071 and past it (both devices wrap alike); nothing outside C's M × N window is written; bad arguments throw; without the pack, `Device::Bpu` throws. Exit 1 on any difference. `time` / `sweep`: medians on each device and the estimate (JSON lines) |
 | `bpurt_desc_dump` | `<model.hbm> <graph> <out dir> [--strides I=S0,S1,...] [--like FILE [--node K]]`, or `<model.hbm> <graph> --against FILE...` | writes the task descriptors (and SPU tables) bpurt builds, with made-up addresses, without a BPU; or compares them byte for byte with descriptors captured from another runtime. Also checks that a descriptor patched in place equals one built directly |
+
+**The kernel pack of `bpurt::ops`.** The board cannot compile, so `ops/gemm_<march>.hbm` is made on an
+x86 host with the vendor's OpenExplorer toolchain (hbdk4), and then timed on a board:
+
+```bash
+# on the convert host, inside the OpenExplorer container
+python3 tools/ops/gen_gemm.py out nash-m            # writes out/gemm_nashm.hbm and out/gemm_nashm.json
+# on an RDK S100P, in performance mode, with nothing else on the BPU
+python3 tools/ops/time_pack.py out/gemm_nashm.json  # each tile's median into the manifest's "ms"
+```
+
+The same toolchain release makes the same bytes; the manifest records its sha256. The generator
+refuses a tile that puts a node off the tensor engine or whose tensors are not plain row-major, and
+`bpurt_ops_test check` must pass with the new pack before it is committed. Leave out tile shapes
+whose time falls off a cliff (a tile that needs much more scratch than its neighbours spills to DDR;
+`bpurt-run info` shows the scratch). There is no nash-p pack: the S600's tensor engine does not keep
+int32 sums exact.
 
 **`tests/test_python.py`** — the Python package:
 

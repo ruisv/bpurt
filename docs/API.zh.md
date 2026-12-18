@@ -13,7 +13,7 @@
 - 内存：[Buffer](#buffer) · [Scratch](#scratch) · [BPU 内存里的数组](#bpu-内存里的数组)
 - [图像输入](#图像输入运行时给行距)
 - [流和事件](#流和事件) · [多核](#多核s600)
-- [设备、内存与负载](#设备内存与负载) · [时间线](#时间线) · [优先级](#优先级)
+- [设备、内存与负载](#设备内存与负载) · [时间线](#时间线) · [优先级](#优先级) · [矩阵乘（bpurt.ops）](#矩阵乘bpurtops)
 - [环境变量](#环境变量) · [Python 包没有的东西](#python-包没有的东西)
 
 ## 安装
@@ -455,13 +455,69 @@ Chrome trace 事件格式的时间线，用 Perfetto（ui.perfetto.dev）或 chr
 - **`bpurt.priority_from_ucp(ucp_priority) -> int`** —— hobot UCP 优先级（0..255）对应的 libbpu 优先级，
   与 libdnn 的映射相同：255 → 2，254 → 1，更低的 → 0。
 
+## 矩阵乘（bpurt.ops）
+
+`bpurt.ops` 在 BPU 的张量引擎上做 int8 矩阵乘，结果的每个元素都是精确的 int32 和。BPU 这一半是离线编好、随包
+安装的一包 tile 图（板上没有编译器）；任意尺寸都靠切块完成，BPU 赢不了的尺寸在 CPU 上算（int8 点积，用满所有
+核）。只用于 RDK S100 / S100P：S600 的张量引擎保不住 int32 和的精确，在那里每次调用都在 CPU 上跑。
+
+```python
+import numpy as np, bpurt
+a = np.random.randint(-128, 128, (2048, 2048), np.int8)
+b = np.random.randint(-128, 128, (2048, 2048), np.int8)
+c = bpurt.ops.gemm_s8(a, b)                  # int32；等于 a.astype(np.int64) @ b
+bpurt.ops.last()                             # {'device': 'bpu', 'tile': 'gemm_s8s32_1024x2048x1024', ...}
+```
+
+- **`bpurt.ops.gemm_s8(a, b, out=None, device="auto", threads=0) -> np.ndarray`** —— int8 的 `M × K` 矩阵
+  `a` 乘 `K × N` 矩阵 `b`，得到 int32 的 `M × N` 数组。K 不超过 131071 时精确；超过时两种设备都按 2^32
+  取模回绕。`device`：`"auto"`（按估计选更快的）、`"bpu"`（没有核包时抛 `bpurt.Error`）或 `"cpu"`。
+  `out`：写入用的 int32 `M × N` 数组。`threads`：CPU 线程数，0 表示取 `BPURT_CPU_THREADS`，否则用所有核
+  （最多 16 个）。普通内存和 BPU 内存里的数组都行；行必须连续（其他布局先拷贝）。调用期间释放 GIL；多个
+  线程同时调用时轮流用 BPU。
+- **`bpurt.ops.last() -> dict`** —— 本线程上一次调用做了什么：`device`、`tile`（用的 tile 图）、`launches`、
+  `estimate_ms`、`total_ms`、`bpu_ms`，以及其余时间花在哪里：`stage_ms`（把 `a`、`b` 拷进 BPU 内存）、
+  `store_ms`（把 tile 拷进结果）、`wait_ms`。
+- **`bpurt.ops.estimate(m, k, n, threads=0) -> dict`** —— `"auto"` 据以选择的估计，不实际运行：`bpu_ms`
+  （没有核包时为 `inf`）、`cpu_ms`、`tile`、`launches`。
+- **`bpurt.ops.kernels() -> dict`** —— 核包：`found`、`path`、`march`、`bytes`、`tiles`（`graph`、`m`、`k`、
+  `n`、`ms`——打包时测得的单次耗时），找不到时还有 `why_not`。依次在 `$BPURT_OPS_DIR`、
+  `<libdir>/../share/bpurt/ops` 里找。
+- **`bpurt.ops.release_buffers()`** —— 释放调用之间保留的 BPU 内存。
+
+RDK S100P 上（中位数，6 个 CPU 线程，随机 int8，同一块板上与 numpy 对比）：
+
+| M × K × N | CPU，6 线程 | BPU | |
+|---|---|---|---|
+| 384 × 384 × 384 | 0.20 ms | 0.26 ms | 用 CPU |
+| 512 × 512 × 512 | 0.47 ms | **0.29 ms** | 1.6× |
+| 1024 × 1024 × 1024 | 3.30 ms | **0.68 ms** | 4.8× |
+| 2048 × 2048 × 2048 | 24.9 ms | **2.33 ms** | 10.7× |
+| 4096 × 4096 × 4096 | 196 ms | **13.7 ms** | 14.3× |
+| 32 × 4096 × 4096 | 7.07 ms | **1.65 ms** | 4.3× |
+| 128 × 4096 × 4096 | 11.6 ms | **1.71 ms** | 6.8× |
+| 512 × 4096 × 4096 | 29.5 ms | **2.82 ms** | 10.4× |
+| 4096 × 4096 × 128 | 7.38 ms | **1.45 ms** | 5.1× |
+| 4096 × 256 × 4096 | 23.1 ms | **4.90 ms** | 4.7× |
+
+与同一块板上的 numpy 对比（Python，中位数；numpy 的 float32 矩阵乘走它的 BLAS，只有每个和都小于 2^24
+时才精确；int32 矩阵乘没有 BLAS）：
+
+| M × K × N | numpy int32 `@` | numpy float32 `@` | `bpurt.ops`，CPU | `bpurt.ops`，BPU |
+|---|---|---|---|---|
+| 512³ | 331 ms | 1.74 ms | 0.49 ms | **0.36 ms** |
+| 1024³ | 4956 ms | 12.6 ms | 3.35 ms | **0.76 ms** |
+| 2048³ | — | 96.6 ms | 25.0 ms | **2.34 ms** |
+| 4096³ | — | 765 ms | 201 ms | **17.1 ms** |
+
 ## 环境变量
 
 | 变量 | 作用 |
 |---|---|
 | `BPURT_TRACE=file.json` | 记录整个进程的时间线，退出时写出 |
 | `BPURT_TRACE_MAX=n` | 时间线最多记多少个事件（默认 2,000,000，超出时在文件里注明） |
-| `BPURT_CPU_THREADS=n` | `cpu_threads` 为 0 时 CPU 节点的线程数（最多 16） |
+| `BPURT_CPU_THREADS=n` | `cpu_threads` 为 0 时 CPU 节点的线程数（最多 16）；`threads` 为 0 时也用于 `bpurt.ops` |
+| `BPURT_OPS_DIR=dir` | `bpurt.ops` 先在这里找核包，再找 `<libdir>/../share/bpurt/ops` |
 | `BPURT_REFUSE=a.hbm:b.hbm` | 把列出的文件（按真实路径）当作不能运行，原因写 "listed in BPURT_REFUSE"，用来测试程序在 bpurt 不能跑某个文件时的退路 |
 | `BPURT_TASK_RING=1` | 每张图只占每个核一个 BPU 任务，而不是每个节点每个核一个：全板 1022 个任务 ID 占得少，每个节点每个核多约 9 µs。不设时，任务 ID 不够的图会自己改用这种方式 |
 

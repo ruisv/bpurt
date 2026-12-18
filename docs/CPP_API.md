@@ -16,6 +16,7 @@ names map 1:1 (C++ camelCase ⇄ Python snake_case).
 - `status.h`: [BPU memory and load](#bpu-memory-and-load)
 - `trace.h`: [Timeline](#timeline)
 - `opencv.h`: [OpenCV](#opencv)
+- `ops.h`: [Matrix multiply on the BPU](#matrix-multiply-on-the-bpu-opsh)
 - `dnn_compat.h`: [hbDNN tensor properties](#hbdnn-tensor-properties)
 - [Environment variables](#environment-variables) · [Command-line tools](#command-line-tools)
 
@@ -111,7 +112,7 @@ const char* version();   // the loaded library's version, "major.minor.patch"
 #define BPURT_VERSION        "0.2.1"   // the version a program is compiled against
 #define BPURT_VERSION_MAJOR  0
 #define BPURT_VERSION_MINOR  2
-#define BPURT_VERSION_PATCH  0
+#define BPURT_VERSION_PATCH  1
 ```
 
 `version()` is the library loaded at run time, which may be newer than the `BPURT_VERSION` the
@@ -774,6 +775,67 @@ cv::Mat wide = bpurt::cv::mat(H, W + 64, CV_8UC1);
 bpurt::cv::bindInput(g, 0, wide(cv::Rect(0, 0, W, H)));
 ```
 
+## Matrix multiply on the BPU (ops.h)
+
+`bpurt/ops.h` — `bpurt::ops`, a small BLAS: int8 matrix multiply on the BPU's tensor engine, every
+element of the result the exact int32 sum. The board has no compiler, so the BPU half is a pack of
+tile graphs compiled offline (`gemm_<march>.hbm`, installed in `<prefix>/share/bpurt/ops`); any
+size is served by tiling, and sizes the BPU would not win run on the CPU.
+
+```cpp
+namespace bpurt::ops {
+enum class Device { Auto, Bpu, Cpu };
+struct GemmOptions { Device device = Device::Auto; int cpu_threads = 0; };
+
+void gemmS8S32(int64_t M, int64_t N, int64_t K, const int8_t* A, int64_t lda,
+               const int8_t* B, int64_t ldb, int32_t* C, int64_t ldc, const GemmOptions& o = {});
+
+struct GemmReport { Device device; std::string tile; int64_t launches;
+                    double estimate_ms, total_ms, bpu_ms, stage_ms, store_ms, wait_ms; };
+const GemmReport& lastGemm();            // what the last call on this thread did
+
+struct GemmKernels { bool found; std::string path, march, why_not; uint64_t bytes;
+                     struct Tile { std::string graph; int64_t m, k, n; double ms; };
+                     std::vector<Tile> tiles; };
+const GemmKernels& gemmKernels();        // the pack, loaded on first use
+
+struct GemmEstimate { double bpu_ms, cpu_ms; std::string tile; int64_t launches; };
+GemmEstimate estimateGemm(int64_t M, int64_t N, int64_t K, int cpu_threads = 0);
+
+void releaseGemmBuffers();               // free the BPU memory kept between calls
+}
+```
+
+| | |
+|---|---|
+| `gemmS8S32` | `C[m][n] = Σ_k A[m][k] · B[k][n]`, row-major with leading dimensions in elements (`lda ≥ K`, `ldb ≥ N`, `ldc ≥ N`). Exact up to K = 131071; past it the sums wrap modulo 2^32 on both devices. Any M, N, K ≥ 0, any alignment, ordinary or BPU memory; C must not overlap A or B. Thread-safe: calls that use the BPU take turns. `Error` for a negative size, a leading dimension shorter than its row, or `Device::Bpu` without the pack |
+| `GemmOptions::device` | `Auto`: the device the estimate says is faster (the CPU when the pack is missing). `Bpu` / `Cpu`: that one |
+| `GemmOptions::cpu_threads` | threads for the CPU kernel and for the copies around the BPU tiles, the caller included; 0: `BPURT_CPU_THREADS`, else every core the process may run on (at most 16) |
+| `lastGemm()` | where the call ran, the tile graph and the number of runs, the estimate, and where the time went: `stage_ms` copying A and B into BPU memory, `store_ms` copying finished tiles into C, `wait_ms` waiting for the BPU with nothing else to do |
+| `gemmKernels()` | the pack: `$BPURT_OPS_DIR`, then `<libdir>/../share/bpurt/ops`, file `gemm_<march>.hbm` for a march this board runs, its tiles with the time one run took when the pack was made. `why_not` says what was looked for when nothing was found |
+| `estimateGemm()` | the estimate `Auto` decides on, without running anything (`bpu_ms` is infinity without the pack) |
+
+How a call runs on the BPU: one tile shape `Tm × Kc × Tn` is chosen for the whole call; C is cut
+into `Tm × Tn` blocks and K into chunks of `Kc` (the last one in the smallest tile that holds the
+rest). Each block of A and panel of B is copied into BPU memory, zero-padded, just before the first
+tile that reads it, while the BPU runs the tile before; two tiles are in flight, and while one runs
+the CPU copies the previous one into C, adding it to what the earlier chunks of K left there. The
+pack has 32 tiles: squares of 2048, 1024 and 512, short-and-wide (128 and 256 rows × 2048 columns)
+and tall-and-narrow (2048 rows × 128 and 256 columns), each for a ladder of K up to 8192.
+
+```cpp
+#include <bpurt/ops.h>
+
+std::vector<int8_t> A(M * K), B(K * N);
+std::vector<int32_t> C(M * N);
+bpurt::ops::gemmS8S32(M, N, K, A.data(), K, B.data(), N, C.data(), N);
+auto& r = bpurt::ops::lastGemm();   // r.device, r.tile, r.total_ms, ...
+```
+
+Only on the RDK S100 / S100P. The S600's tensor engine keeps about 16 significant bits once a sum
+passes 2^16 (measured with s32 and f32 outputs alike), so it cannot give exact int32 sums; there
+`gemmS8S32` runs on the CPU cores.
+
 ## hbDNN tensor properties
 
 `bpurt/dnn_compat.h` — bpurt tensor descriptions in the vendor's `hbDNNTensorProperties` form. Code
@@ -801,7 +863,8 @@ hbDNN holds.
 |---|---|
 | `BPURT_TRACE=file.json` | trace the whole process; the file is written at exit |
 | `BPURT_TRACE_MAX=n` | the most events a trace records (default 2,000,000) |
-| `BPURT_CPU_THREADS=n` | threads for CPU nodes when `GraphOptions::cpu_threads` is 0 (at most 16) |
+| `BPURT_CPU_THREADS=n` | threads for CPU nodes when `GraphOptions::cpu_threads` is 0 (at most 16); also for `bpurt::ops` when `GemmOptions::cpu_threads` is 0 |
+| `BPURT_OPS_DIR=dir` | where `bpurt::ops` looks for its kernel pack (`gemm_<march>.hbm`) before `<libdir>/../share/bpurt/ops` |
 | `BPURT_REFUSE=a.hbm:b.hbm` | refuse the files listed (compared by real path), with the reason "listed in BPURT_REFUSE": a program's way around a file bpurt cannot run (the vendor runtime, say) can then be tested with any model |
 | `BPURT_TASK_RING=1` | every graph holds one BPU task per core, pointed at each node's descriptor as the node is submitted, instead of one per node and core: fewer of the board's 1022 task ids held (they are shared by every process, and libdnn takes all of a graph's for each run), about 9 µs more per node and core. Unset, a graph falls back to it by itself when the board has too few ids left |
 
