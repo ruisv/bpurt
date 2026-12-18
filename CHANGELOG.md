@@ -14,6 +14,12 @@ version may change the ABI: the library's soname carries major and minor (`libbp
 
 ## [Unreleased]
 
+## [0.2.1] — 2026-12-18
+
+Files from toolchain 4.7.5 that put Sort on the CPU, and nodes that call SPU code on an S600 —
+compiled for one core or for several — now run on bpurt too, bit for bit. The ABI is unchanged:
+programs built against 0.2.0 take this library as it is.
+
 ### Added
 - **A CPU kernel for `native::Sort`.** From toolchain 4.7.5 on, the compiler puts Sort on the
   CPU (4.4.8 put it on the SPU), and bpurt refused such files at load, so the programs built on
@@ -279,6 +285,7 @@ programs share one copy per process.
   compares every output element with the vendor's Python runtime.
 - **Packaging**: `find_package(bpurt)` (target `bpurt::bpurt`) and a pkg-config file.
 
-[Unreleased]: https://github.com/ruisv/bpurt/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/ruisv/bpurt/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/ruisv/bpurt/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/ruisv/bpurt/compare/ecc3a8cb9dfc776bd1b37b75f0dcc36258b8320d...v0.2.0
 [0.1.0]: https://github.com/ruisv/bpurt/tree/ecc3a8cb9dfc776bd1b37b75f0dcc36258b8320d

@@ -12,6 +12,11 @@ bpurt 的所有重要变更都记录在这里。格式遵循
 
 ## [Unreleased]
 
+## [0.2.1] — 2026-12-18
+
+工具链 4.7.5 把 Sort 放在 CPU 上的文件，以及 S600 上调用 SPU 代码的节点（为一个核或多个核编译的），
+现在也在 bpurt 上跑，逐位相同。ABI 不变：对着 0.2.0 编译的程序直接用这个库。
+
 ### 新增
 - **`native::Sort` 的 CPU 核。** 工具链 4.7.5 起，编译器把 Sort 放在 CPU 上（4.4.8 放在 SPU 上），
   bpurt 装载这样的文件时拒绝，建在它上面的程序于是改用 libdnn 跑；现在它们在 bpurt 上跑，逐位相同。
@@ -213,6 +218,7 @@ bpurt 的所有重要变更都记录在这里。格式遵循
   设了 `BPURT_REF_PYTHON` 时与厂商的 Python 运行时逐元素比较每个输出。
 - **打包**：`find_package(bpurt)`（目标 `bpurt::bpurt`）和 pkg-config 文件。
 
-[Unreleased]: https://github.com/ruisv/bpurt/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/ruisv/bpurt/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/ruisv/bpurt/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/ruisv/bpurt/compare/ecc3a8cb9dfc776bd1b37b75f0dcc36258b8320d...v0.2.0
 [0.1.0]: https://github.com/ruisv/bpurt/tree/ecc3a8cb9dfc776bd1b37b75f0dcc36258b8320d

@@ -108,7 +108,7 @@ int main() try {
 ```cpp
 const char* version();   // the loaded library's version, "major.minor.patch"
 
-#define BPURT_VERSION        "0.2.0"   // the version a program is compiled against
+#define BPURT_VERSION        "0.2.1"   // the version a program is compiled against
 #define BPURT_VERSION_MAJOR  0
 #define BPURT_VERSION_MINOR  2
 #define BPURT_VERSION_PATCH  0

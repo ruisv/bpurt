@@ -4,7 +4,7 @@
 [![C++](https://img.shields.io/badge/C%2B%2B-17-00599C.svg)](CMakeLists.txt)
 [![Python](https://img.shields.io/badge/python-3.9%E2%80%933.14-3776AB.svg)](python/)
 [![Platform](https://img.shields.io/badge/platform-RDK%20S100%20%2F%20S100P%20%2F%20S600%20(aarch64)-0A7BBB.svg)](#运行环境要求)
-[![Version](https://img.shields.io/badge/version-0.2.0-informational.svg)](CHANGELOG.zh.md)
+[![Version](https://img.shields.io/badge/version-0.2.1-informational.svg)](CHANGELOG.zh.md)
 
 [English](README.en.md) | **简体中文**
 
@@ -142,7 +142,7 @@ cmake/          find_package(bpurt) 的配置、pkg-config、version.h 模板
 ```bash
 conda install -c https://mirrors.ruis.ai/conda -c conda-forge bpurt
 python -c "import bpurt; print(bpurt.__version__, bpurt.device())"
-# 锁定版本：conda install ... "bpurt=0.2.0"
+# 锁定版本：conda install ... "bpurt=0.2.1"
 ```
 
 | 包 | 内容 |

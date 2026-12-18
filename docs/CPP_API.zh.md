@@ -98,7 +98,7 @@ int main() try {
 ```cpp
 const char* version();   // 运行时加载的库的版本，"major.minor.patch"
 
-#define BPURT_VERSION        "0.2.0"   // 程序编译时对着的版本
+#define BPURT_VERSION        "0.2.1"   // 程序编译时对着的版本
 #define BPURT_VERSION_MAJOR  0
 #define BPURT_VERSION_MINOR  2
 #define BPURT_VERSION_PATCH  0
