@@ -278,7 +278,7 @@ DescriptorSpec detail::nodeDescriptorSpec(const HbmFile& f, const Plan& plan, si
     const std::string why = checkSpuCalls(f, n);
     if (!why.empty()) throw Error(why);
     if (!spuCode || !spu) throw Error("node " + n.name + " calls SPU code; no copy of it was given");
-    addSpuEntries(f, n, *spuCode, &s, spu);
+    addSpuEntries(f, n, fnCore, *spuCode, &s, spu);
   }
   return s;
 }

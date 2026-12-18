@@ -110,35 +110,64 @@ uint64_t spuKeptBytes() {
   return k.bytes;
 }
 
+namespace {
+// The task of node `n` that core `core`'s functions are in; null when none.
+const BpuTask* taskOf(const Node& n, uint32_t core) {
+  for (const BpuTask& t : n.tasks)
+    if (t.core == core) return &t;
+  return nullptr;
+}
+
+// Every file seen has one sync point before each call, a wait on buffer counter 2, and one
+// after it, a count-up of buffer counter 3, whatever the operator, the number of calls in a
+// node or task, the tensor-engine work around them, and the number of cores. What another
+// counter, or more than one point, would ask of the firmware has not been seen.
+bool knownSyncs(const SpuCall& c) {
+  auto one = [](const std::vector<SpuSync>& v, uint8_t counter, uint8_t kind) {
+    return v.size() == 1 && !v[0].unknown && v[0].pointType == kSpuSyncBufCnt && v[0].counter == counter && v[0].kind == kind;
+  };
+  return one(c.pre, 2, kSpuWait) && one(c.post, 3, kSpuNotify);
+}
+}  // namespace
+
 std::string checkSpuCalls(const HbmFile& f, const Node& n) {
   if (n.spuCalls.empty()) return {};
   const std::string who = "node " + n.name + " calls SPU code";
   if (f.marchName != "nash-m" && f.marchName != "nash-p")
     return who + "; that has only been run from nash-m and nash-p files";
   if (!f.spuElfSize) return who + ", but the file holds none";
-  if (n.tasks.size() != 1)
-    return who + " from " + std::to_string(n.tasks.size()) + " tasks; only nodes with one task have been run";
-  const BpuTask& t = n.tasks[0];
-  // Releases that store the task's field 4 count the task's SPU calls there.
-  if (t.attrPresent && t.attr != n.spuCalls.size())
-    return who + ": its task counts " + std::to_string(t.attr) + " calls, the node lists " + std::to_string(n.spuCalls.size());
+  // A node compiled for several cores (nash-p) has one task per core, and each task makes
+  // its own calls: each call names its task's core.
+  if (n.tasks.size() > 1 && f.marchName != "nash-p")
+    return who + " from " + std::to_string(n.tasks.size()) + " tasks; several cores were only seen in nash-p files";
+  for (const BpuTask& t : n.tasks) {
+    size_t calls = 0;
+    for (const SpuCall& c : n.spuCalls) calls += c.core == t.core;
+    // In every multi-core file seen each core's task makes the same calls as the others.
+    if (!calls) return who + ", but not from its task for core " + std::to_string(t.core) + "; every task did in the files seen";
+    // Releases that store the task's field 4 count the task's SPU calls there.
+    if (t.attrPresent && t.attr != calls)
+      return who + ": the task of core " + std::to_string(t.core) + " counts " + std::to_string(t.attr) + " calls, the node lists " +
+             std::to_string(calls);
+  }
   for (size_t i = 0; i < n.spuCalls.size(); ++i) {
     const SpuCall& c = n.spuCalls[i];
     const std::string at = who + " " + c.symbol;
     if (c.unknown) return at + ": the call has fields this reader does not know";
     if (c.dynIndex < 0) return at + ": the file's SPU code has no such function";
+    if (!taskOf(n, c.core)) return at + ": it names core " + std::to_string(c.core) + ", which has no task in the node";
     std::vector<uint32_t> io(c.outputs);
     io.insert(io.end(), c.inputs.begin(), c.inputs.end());
     if (c.args.empty() || c.args != io) return at + ": its arguments are not its outputs followed by its inputs";
-    // Every file seen has [12] here for a node's first call and [4] for the others, then [4]
-    // and nothing; what other values would ask for is not known.
-    if (c.f4 != std::vector<uint32_t>{i == 0 ? 12u : 4u} || c.f5 != std::vector<uint32_t>{4u} || !c.f6.empty())
-      return at + ": its synchronisation fields are not the ones this module knows";
+    if (!knownSyncs(c)) return at + ": its synchronisation points are not the ones this module knows";
     for (uint32_t vi : c.args) {
       const Variable& v = f.variables[vi];
       const Memspace& m = f.memspaces[v.memspace];
       const Type& ty = f.types[v.type];
       const std::string arg = at + ": argument " + v.name;
+      // Placing SPU arguments elsewhere was never seen: the compiler stages them through L1M
+      // even for operands of megabytes, and with L2M given to it (nash-p) it uses that for
+      // the tensor engine's temporaries only.
       if (m.location != kLocL1m) return arg + " is not in on-chip memory (L1M), the only place SPU arguments were seen";
       if (v.unknown || m.unknown || ty.tag != kTagTensor || ty.unknown) return arg + " is not a tensor this reader understands";
       if (!spuElemType(f.elemTag(ty))) return arg + " has an element type no SPU call was seen with";
@@ -151,18 +180,40 @@ std::string checkSpuCalls(const HbmFile& f, const Node& n) {
   return {};
 }
 
+// The device and host IOVAs are those of the core's own copy; the CPU address is copy 0's,
+// whichever core it is for. That is how the vendor runtime fills the entry in: captured on an
+// S600, for nodes compiled for one core and run on cores 0..3 and for nodes compiled for two
+// and four cores alike. The firmware links the copy the IOVAs name (see spuCodeCopy).
 MemEntry spuCodeEntry(const SpuCode& code, uint32_t core) {
   if (core >= code.copies) throw Error("no copy of the SPU code for BPU core " + std::to_string(core));
   const ImageBlock& b = code.block;
   const uint64_t off = b.memOff + core * code.stride;
-  return {b.mem.va + off, b.len, b.mem.coreDev[core] + off, b.mem.coreHost[core] + off};
+  return {b.mem.va + b.memOff, b.len, b.mem.coreDev[core] + off, b.mem.coreHost[core] + off};
 }
 
-void addSpuEntries(const HbmFile& f, const Node& n, const MemEntry& code, DescriptorSpec* s, SpuParts* sp) {
+void addSpuEntries(const HbmFile& f, const Node& n, uint32_t fnCore, const MemEntry& code, DescriptorSpec* s, SpuParts* sp) {
   SpuSpec& spec = sp->spec;
   spec.calls.clear();
   spec.vars.clear();
+  const BpuTask* task = taskOf(n, fnCore);
+  if (!task) throw Error("node " + n.name + ": no task for core " + std::to_string(fnCore));
+  // The firmware's sync records, from the file's points (checkSpuCalls passed them): a wait
+  // waits for a count of one; the vendor runtime marks every wait with one more field when
+  // the file counts each task's calls.
+  auto syncs = [&](const std::vector<SpuSync>& list) {
+    std::vector<SpuSyncSpec> out;
+    for (const SpuSync& y : list) {
+      SpuSyncSpec r;
+      r.counter = y.counter;
+      r.notify = y.kind == kSpuNotify;
+      r.value = r.notify ? 0 : 1;
+      r.extra = !r.notify && task->attrPresent ? 1 : 0;
+      out.push_back(r);
+    }
+    return out;
+  };
   for (const SpuCall& c : n.spuCalls) {
+    if (c.core != fnCore) continue;   // another core's calls
     SpuCallSpec call;
     call.function = (uint32_t)c.dynIndex;
     for (uint32_t vi : c.args) {   // one table entry per argument of every call
@@ -171,9 +222,11 @@ void addSpuEntries(const HbmFile& f, const Node& n, const MemEntry& code, Descri
       call.args.push_back((uint32_t)spec.vars.size());
       spec.vars.push_back({v.offset, spuElemType(f.elemTag(ty)), (uint32_t)ty.dims.size()});
     }
+    call.pre = syncs(c.pre);
+    call.post = syncs(c.post);
     spec.calls.push_back(std::move(call));
   }
-  spec.taskAttr = n.tasks[0].attrPresent;
+  if (spec.calls.empty()) throw Error("node " + n.name + ": the task for core " + std::to_string(fnCore) + " makes no SPU calls");
   spec.codeMem = (uint32_t)s->mems.size();
   s->mems.push_back(code);
   spec.varsMem = (uint32_t)s->mems.size();

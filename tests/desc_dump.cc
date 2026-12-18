@@ -229,8 +229,23 @@ bool sameAsCapture(const HbmFile& f, const Plan& p, size_t k, const Captured& ca
   std::vector<std::pair<int32_t, uint32_t>> uses;
   std::vector<StrideRegUse> sr;
   const bool spu = !f.nodes[p.bpuNodes[k]].spuCalls.empty();
-  // the copy of the SPU ELF: the third last entry of the captured descriptor
-  const MemEntry code = spu && cap.mems.size() >= 3 ? cap.mems[cap.mems.size() - 3] : MemEntry{};
+  // The copy of the SPU ELF, the third last entry of the captured descriptor: entered the way
+  // a Graph enters it (spuCodeEntry), from a block of per-core copies placed so that this
+  // core's copy is where the capture has it. The capture's CPU address is taken as copy 0's.
+  MemEntry code;
+  if (spu && cap.mems.size() >= 3) {
+    const MemEntry& at = cap.mems[cap.mems.size() - 3];
+    SpuCode blk;
+    blk.copies = kMaxCores;
+    blk.stride = alignUp(f.spuElfSize, kPage);
+    blk.block.len = f.spuElfSize;
+    blk.block.memOff = kImagePad;
+    blk.block.mem.va = at.va - kImagePad;
+    const uint64_t off = kImagePad + cap.core * blk.stride;
+    blk.block.mem.coreDev[cap.core] = at.dev - off;
+    blk.block.mem.coreHost[cap.core] = at.host - off;
+    code = spuCodeEntry(blk, cap.core);
+  }
   SpuParts sp;
   sp.spec.pid = cap.spuPid;
   sp.spec.uid = cap.spuUid;

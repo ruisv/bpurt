@@ -418,12 +418,11 @@ std::vector<uint8_t> buildSpuTable(const SpuSpec& s) {
   // root = {f0 -> {f0 u32 pid, f2 u64 uid, f3 u64 seconds}, f1 -> [call], f2 -> variables,
   //         f3 struct {u32 memory entry, u64 offset} of the ELF}
   // call = {f0 u32 function, f1 -> [u32 argument], f2 -> [{f0 -> sync}] before,
-  //         f3 -> [{f0 -> sync}] after}, sync = {f0 u8 kind, f1 u16, f2 u8, f3 u8}
+  //         f3 -> [{f0 -> sync}] after},
+  // sync = {f0 u8 buffer counter, f1 u16 count to wait for, f2 u8 0 wait / 1 notify, f3 u8 (SpuSyncSpec)}
   // variables = {f0 struct {u32 memory entry, u64 offset} of the variable table,
   //              f1 -> [{f0 u64 entry offset, f1 -> [{f0 u8 1 (L1M), f1 u64 field offset 8
   //              (the data pointer), f2 u64 offset in L1M}]}]}
-  // The sync records are the same for every call in every file seen, except that the vendor
-  // runtime gives the one before each call field 3 when the task carries field 4.
   auto memRef = [](uint32_t entry) {
     std::array<uint8_t, 16> r{};
     std::memcpy(r.data(), &entry, 4);
@@ -435,24 +434,28 @@ std::vector<uint8_t> buildSpuTable(const SpuSpec& s) {
   b.add<uint64_t>(2, s.uid);
   b.add<uint32_t>(0, s.pid);
   const size_t dbg = b.end();
+  // Each sync record and the table around it, then the vector of those (one entry each in
+  // every file seen).
+  auto syncs = [&b](const std::vector<SpuSyncSpec>& list) {
+    std::vector<size_t> wraps;
+    for (const SpuSyncSpec& y : list) {
+      b.start();
+      if (y.value) b.add<uint16_t>(1, y.value);
+      if (y.extra) b.add<uint8_t>(3, y.extra);
+      if (y.notify) b.add<uint8_t>(2, 1);
+      if (y.counter) b.add<uint8_t>(0, y.counter);
+      const size_t rec = b.end();
+      b.start();
+      b.addOffset(0, rec);
+      wraps.push_back(b.end());
+    }
+    return b.vectorOffsets(wraps);
+  };
   std::vector<size_t> calls;
   for (const SpuCallSpec& c : s.calls) {
     const size_t args = b.vectorU32(c.args);
-    b.start();
-    b.add<uint16_t>(1, 1);
-    if (s.taskAttr) b.add<uint8_t>(3, 1);
-    b.add<uint8_t>(0, 2);
-    const size_t preSync = b.end();
-    b.start();
-    b.addOffset(0, preSync);
-    const size_t pre = b.vectorOffsets({b.end()});
-    b.start();
-    b.add<uint8_t>(2, 1);
-    b.add<uint8_t>(0, 3);
-    const size_t postSync = b.end();
-    b.start();
-    b.addOffset(0, postSync);
-    const size_t post = b.vectorOffsets({b.end()});
+    const size_t pre = syncs(c.pre);
+    const size_t post = syncs(c.post);
     b.start();
     b.addOffset(3, post);
     b.addOffset(2, pre);

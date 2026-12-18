@@ -567,8 +567,26 @@ HbmFile::HbmFile(const std::string& p) : path(p) {
         }
         n.tasks.push_back(std::move(task));
       }
-      // Slot 2: the calls into SPU code, {symbol (string), arguments, inputs, outputs, and
-      // three more lists of numbers} each. Which ones are understood is decided in analyze().
+      // Slot 2: the calls into SPU code, {symbol (string), arguments, inputs, outputs, sync
+      // points before, sync points after, core}. A sync point is {u8 kind (1: buffer counter),
+      // -> {u8 counter, u8 wait (1) / notify (2)}}. Which ones can run is decided by
+      // checkSpuCalls() (spu.cc).
+      auto syncs = [&](uint64_t c, int slot, SpuCall* call) {
+        std::vector<SpuSync> out;
+        for (uint64_t e : fb.vecTables(c, slot)) {
+          SpuSync s;
+          s.unknown = fb.check(e, bits({0, 1}), "SpuSync");
+          s.pointType = fb.getU8(e, 0, 0);
+          if (const uint64_t d = fb.table(e, 1)) {
+            s.unknown |= fb.check(d, bits({0, 1}), "SpuBufCnt");
+            s.counter = fb.getU8(d, 0, 0);
+            s.kind = fb.getU8(d, 1, 0);
+          }
+          call->unknown |= s.unknown;
+          out.push_back(s);
+        }
+        return out;
+      };
       for (uint64_t c : fb.vecTables(impl, 2)) {
         SpuCall call;
         call.unknown = fb.check(c, bits({0, 1, 2, 3, 4, 5, 6}), "SpuCall");
@@ -576,9 +594,9 @@ HbmFile::HbmFile(const std::string& p) : path(p) {
         call.args = fb.vecU32(c, 1);
         call.inputs = fb.vecU32(c, 2);
         call.outputs = fb.vecU32(c, 3);
-        call.f4 = fb.vecU32(c, 4);
-        call.f5 = fb.vecU32(c, 5);
-        call.f6 = fb.vecU32(c, 6);
+        call.pre = syncs(c, 4, &call);
+        call.post = syncs(c, 5, &call);
+        call.core = fb.getU32(c, 6, 0);
         for (const auto* list : {&call.args, &call.inputs, &call.outputs})
           for (uint32_t v : *list)
             if (v >= variables.size()) bad(path, "SPU call argument out of range");

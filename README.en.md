@@ -421,8 +421,9 @@ can crash the kernel.
 - **SPU calls**: BPU nodes that call code on the SPU, the RISC-V core inside the BPU (where the
   compiler puts TopK, and Sort in files from toolchain 4.4.8; from 4.7.5 on, Sort is on the CPU).
   The BPU firmware loads and links that code; bpurt hands it a copy of the code and the two tables
-  it needs, byte for byte as the vendor runtime builds them. nash-m and nash-p files. On the S600 every core gets a copy of its own, as from the vendor runtime: each
-  core's firmware links the copy it runs for the addresses that core sees.
+  it needs, byte for byte as the vendor runtime builds them. nash-m and nash-p files, nodes
+  compiled for one core or for several. On the S600 every core gets a copy of its own, as from the
+  vendor runtime: each core's firmware links the copy it runs for the addresses that core sees.
 - **File descriptions**: the configuration the vendor's LLM toolchain embeds in a language model
   (JSON, up to megabytes) — what `hbDNNGetHBMDesc` returns — is read by
   `Model::fileDescription()` without loading the file.

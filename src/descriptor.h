@@ -96,16 +96,28 @@ struct SpuVarSpec {
   uint32_t rank = 0;
 };
 
+// A point where the SPU meets the node's instructions, as the firmware takes it: one of the
+// core's buffer counters, waited on (count `value`) before the call or counted up after it.
+// `extra`: a fourth field the vendor runtime sets to 1 on every wait when the file counts
+// each task's SPU calls (the task's field 4), and leaves out otherwise; what it asks of the
+// firmware is not known.
+struct SpuSyncSpec {
+  uint8_t counter = 0;
+  bool notify = false;
+  uint16_t value = 0;
+  uint8_t extra = 0;
+};
+
 struct SpuCallSpec {
   uint32_t function = 0;          // the function's index in the SPU ELF's .dynsym
   std::vector<uint32_t> args;     // its arguments: entries of the variable table, in order
+  std::vector<SpuSyncSpec> pre, post;
 };
 
 struct SpuSpec {
   std::vector<SpuCallSpec> calls;
   std::vector<SpuVarSpec> vars;
   uint32_t codeMem = 0, varsMem = 0;   // the descriptor's memory entries of the ELF and the variable table
-  bool taskAttr = false;   // the file's task carries field 4: the sync record before each call has one more field
   uint32_t pid = 0;
   uint64_t uid = 1000;
   uint64_t timeS = 0;      // wall-clock seconds

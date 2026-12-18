@@ -74,6 +74,42 @@ version may change the ABI: the library's soname carries major and minor (`libbp
     was linked by its own core, at that core's address;
   - libdnn gives the same outputs. The model with a 900-of-4096 TopK: 1.41 ms on libdnn,
     1.17 ms on bpurt (medians of 200 runs, alternating, the same harness for both).
+- **SPU calls in nodes compiled for several cores (nash-p).** In such a node every core's task makes
+  calls of its own (the file names the core of each), and the vendor runtime gives each core's
+  descriptor only that core's calls, with that task's count of them; bpurt now does the same.
+  Checked on an S600 with 28 such files (seven TopK graphs, chained, side by side and on many
+  rows, each built for two and for four cores by two toolchain releases):
+  - the descriptors, variable tables and SPU tables built for every core of nine of them, 28
+    descriptors in all, are byte-identical to the vendor runtime's;
+  - 23 of them give outputs identical to the toolchain's simulator, 30 runs each, and
+    bit-identical to libdnn's; one process running a four-core SPU graph beside one-core SPU graphs
+    on every core, from four threads, 240 runs, all identical, each core's copy of the code linked
+    by that core;
+  - the four builds of the 900-of-4096 TopK are refused, for a reason unrelated to the SPU: their
+    f32 output's stated size (3,840 bytes, padded) is larger than the output memory space the
+    multi-core build gives it (3,712). One more has no simulator reference (the simulator crashes
+    on it).
+
+### Changed
+- **The synchronisation points of an SPU call are read from the file.** Fields 4, 5 and 6 of a call
+  are the points where the SPU meets the node's instructions before and after it — the core's
+  hardware buffer counters, waited on or counted up — and the core whose task makes the call. The
+  SPU table's records are now built from them instead of being written out as constants. Every
+  file seen uses the same pair, a wait on counter 2 before the call and a count-up of counter 3
+  after it; files with any other are refused. 20 more nash-m models (ten call layouts — three calls
+  in a chain, two independent calls, TopK and Sort in either order, a call first or last in its
+  node, tensor-engine work between two calls, small and wide TopKs — each from two toolchain
+  releases) give descriptors and tables byte-identical to the vendor runtime's; the 18 that bpurt
+  runs (two put Sort on the CPU, which bpurt has no kernel for) give outputs identical to the
+  simulator and to libdnn. The 77-file regression stays bit-identical.
+
+### Fixed
+- **The SPU code entry of a descriptor for cores 1–3 now carries the CPU address of copy 0**, as the
+  vendor runtime's does; its device and host addresses are, as before, those of that core's own
+  copy, which is the one the firmware links. The firmware does not use the CPU address (outputs
+  were right before), but the descriptors now match the vendor runtime's byte for byte on every
+  core. `bpurt_desc_dump --against` now builds that entry the way a graph does instead of taking
+  it from the capture, which had hidden the difference.
 
 ## [0.2.0] — 2026-12-17
 

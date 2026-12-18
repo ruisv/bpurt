@@ -118,16 +118,29 @@ struct NodeVar {
   uint32_t usage = 0;
 };
 
+// Where an SPU call meets the node's own instructions: one of the core's hardware buffer
+// counters. Before the call the SPU waits on one (the instructions count it up once the
+// arguments are in L1M); after it, the SPU counts one up (the instructions wait on it before
+// they read the results).
+struct SpuSync {
+  uint8_t pointType = 0;   // 1: a buffer counter, the only kind the vendor runtime takes
+  uint8_t counter = 0;     // which buffer counter
+  uint8_t kind = 0;        // kSpuWait or kSpuNotify
+  bool unknown = false;
+};
+constexpr uint8_t kSpuSyncBufCnt = 1;
+constexpr uint8_t kSpuWait = 1, kSpuNotify = 2;
+
 // A BPU node's call into code on the SPU. The SPU runs a function of the file's SPU ELF on
-// variables in on-chip memory that the node's own instructions fill and read back.
+// variables in on-chip memory that the node's own instructions fill and read back. A node
+// compiled for several cores lists each core's calls, each naming its core.
 struct SpuCall {
   std::string symbol;              // the function
   int64_t dynIndex = -1;           // its entry in the SPU ELF's .dynsym; -1 when not there
   std::vector<uint32_t> args;      // the variables it takes, in order
   std::vector<uint32_t> inputs, outputs;
-  // Fields 4..6 of the record. In every file seen: [12] for a node's first call and [4] for
-  // the later ones, [4], and empty; the vendor runtime puts none of them into what it builds.
-  std::vector<uint32_t> f4, f5, f6;
+  std::vector<SpuSync> pre, post;  // before and after the call
+  uint32_t core = 0;               // the core whose task makes the call
   bool unknown = false;
 };
 

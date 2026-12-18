@@ -195,8 +195,10 @@ DescriptorSpec nodeDescriptorSpec(const HbmFile& f, const Plan& plan, size_t k, 
 
 // Why the SPU calls of node `n` cannot be run; "" when they can, or when it makes none.
 std::string checkSpuCalls(const HbmFile& f, const Node& n);
-// Append the SPU entries of node `n` (which checkSpuCalls passed) to `s`; fills `sp`.
-void addSpuEntries(const HbmFile& f, const Node& n, const MemEntry& spuCode, DescriptorSpec* s, SpuParts* sp);
+// Append the SPU entries of node `n` (which checkSpuCalls passed) to `s`: those of the calls
+// the task of core `fnCore` makes (core 0 for a node compiled for one core, wherever it runs).
+// Fills `sp`.
+void addSpuEntries(const HbmFile& f, const Node& n, uint32_t fnCore, const MemEntry& spuCode, DescriptorSpec* s, SpuParts* sp);
 
 // The process's copy of an SPU ELF: one copy for each BPU core of the board, copy k at
 // block.memOff + k * stride (spu.cc says why).
