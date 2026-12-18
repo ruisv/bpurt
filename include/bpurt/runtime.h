@@ -25,7 +25,7 @@
 //     anything else is refused at load — there is no fallback to the vendor's kernels. Where
 //     the vendor's kernel would read or write out of bounds (an index out of range) run()
 //     throws instead;
-//   * SPU calls (code the compiler put on the BPU's RISC-V core) in nash-m files;
+//   * SPU calls (code the compiler put on the BPU's RISC-V core) in nash-m and nash-p files;
 //   * image inputs: NV12 planes whose row strides are given at run time (setInputStrides());
 //     no other dynamic shape or stride.
 //

@@ -29,14 +29,15 @@ constexpr uint32_t kFeatureSpu = 0x10000;   // the descriptor's first feature wo
 // ending the process cleared it. Across processes there is no such trouble, even while another
 // process keeps the BPU busy (and so powered) throughout: 24 processes running SPU models one
 // after another under bpurt, and 8 under the vendor runtime, all gave the right outputs, some
-// of them with their copy at the address, and on the physical memory, an earlier one had.
+// of them with their copy at the address, and on the physical memory, an earlier one had (and
+// on an S600, 6 under bpurt and 4 under the vendor runtime).
 // Whatever the firmware remembers ends with the process. Which state that is, is not known, so
 // within a process nothing it may remember is ever moved or rewritten here: each SPU ELF, and
 // each pair of SPU tables, gets memory of its own once per process and content, and every
 // model and graph with the same bytes uses that memory.
 struct Kept {
   std::mutex mu;
-  std::map<std::vector<uint8_t>, std::unique_ptr<ImageBlock>> code;
+  std::map<std::vector<uint8_t>, std::unique_ptr<SpuCode>> code;
   std::map<std::vector<uint8_t>, std::unique_ptr<DevMem>> tables;
   uint64_t bytes = 0;
 };
@@ -46,20 +47,39 @@ Kept& kept() {
 }
 }  // namespace
 
-const ImageBlock& spuCodeCopy(const std::vector<uint8_t>& elf) {
+// One copy of the code for each BPU core, because each core's firmware links the copy it runs
+// for that core's own addresses: the base it links at is the copy's host IOVA on that core
+// less 1 GiB, and on the S600 the four cores see one block at four different host IOVAs. The
+// vendor runtime does the same. Captured on an S600, it places copy k at kImagePad + k * (the
+// ELF's length rounded up to a page), points each core's descriptors at that core's copy, and
+// a run on core k leaves the other copies untouched. On a one-core board this is the single
+// copy it always was.
+const SpuCode& spuCodeCopy(const std::vector<uint8_t>& elf) {
   Kept& k = kept();
   std::lock_guard<std::mutex> l(k.mu);
   auto& slot = k.code[elf];
   if (!slot) {
-    // As the vendor runtime places it: a block of its own, kImagePad on either side.
-    auto b = std::make_unique<ImageBlock>();
-    b->len = elf.size();
-    b->memOff = kImagePad;
-    b->mem = devAlloc(imageBlockBytes(elf.size()), kMemCacheable, "bpurt_spu");   // zero-filled
-    std::memcpy(reinterpret_cast<uint8_t*>(b->mem.va + b->memOff), elf.data(), elf.size());
-    devClean(b->mem.va, b->mem.size);
-    k.bytes += b->mem.size;
-    slot = std::move(b);
+    // As the vendor runtime places them: a block of their own, kImagePad on either side.
+    auto s = std::make_unique<SpuCode>();
+    s->copies = std::min(coreCount(), kMaxCores);
+    s->stride = alignUp(elf.size(), kPage);
+    ImageBlock& b = s->block;
+    b.len = elf.size();
+    b.memOff = kImagePad;
+    b.mem = devAlloc(alignUp(s->copies * s->stride + 2 * kImagePad, 64 * 1024), kMemCacheable, "bpurt_spu");   // zero-filled
+    for (uint32_t c = 0; c < s->copies; ++c) {
+      const uint64_t off = b.memOff + c * s->stride;
+      std::memcpy(reinterpret_cast<uint8_t*>(b.mem.va + off), elf.data(), elf.size());
+      // Core c is given block address + off: make sure that is where the driver mapped it.
+      const uint64_t last = off + b.len - 1;
+      if (devIovaOf(b.mem.va + last, c) != b.mem.coreDev[c] + last || hostIovaOf(b.mem.va + last, c) != b.mem.coreHost[c] + last) {
+        devFree(b.mem);
+        throw Error("the BPU mapping of the SPU code's memory is not linear");
+      }
+    }
+    devClean(b.mem.va, b.mem.size);
+    k.bytes += b.mem.size;
+    slot = std::move(s);
   }
   return *slot;
 }
@@ -93,7 +113,8 @@ uint64_t spuKeptBytes() {
 std::string checkSpuCalls(const HbmFile& f, const Node& n) {
   if (n.spuCalls.empty()) return {};
   const std::string who = "node " + n.name + " calls SPU code";
-  if (f.marchName != "nash-m") return who + "; that has only been run from nash-m files";
+  if (f.marchName != "nash-m" && f.marchName != "nash-p")
+    return who + "; that has only been run from nash-m and nash-p files";
   if (!f.spuElfSize) return who + ", but the file holds none";
   if (n.tasks.size() != 1)
     return who + " from " + std::to_string(n.tasks.size()) + " tasks; only nodes with one task have been run";
@@ -130,8 +151,11 @@ std::string checkSpuCalls(const HbmFile& f, const Node& n) {
   return {};
 }
 
-MemEntry spuCodeEntry(const ImageBlock& b, uint32_t core) {
-  return {b.mem.va + b.memOff, b.len, b.mem.coreDev[core] + b.memOff, b.mem.coreHost[core] + b.memOff};
+MemEntry spuCodeEntry(const SpuCode& code, uint32_t core) {
+  if (core >= code.copies) throw Error("no copy of the SPU code for BPU core " + std::to_string(core));
+  const ImageBlock& b = code.block;
+  const uint64_t off = b.memOff + core * code.stride;
+  return {b.mem.va + off, b.len, b.mem.coreDev[core] + off, b.mem.coreHost[core] + off};
 }
 
 void addSpuEntries(const HbmFile& f, const Node& n, const MemEntry& code, DescriptorSpec* s, SpuParts* sp) {

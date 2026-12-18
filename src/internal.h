@@ -197,13 +197,21 @@ DescriptorSpec nodeDescriptorSpec(const HbmFile& f, const Plan& plan, size_t k, 
 std::string checkSpuCalls(const HbmFile& f, const Node& n);
 // Append the SPU entries of node `n` (which checkSpuCalls passed) to `s`; fills `sp`.
 void addSpuEntries(const HbmFile& f, const Node& n, const MemEntry& spuCode, DescriptorSpec* s, SpuParts* sp);
-// Where the model's copy of the SPU ELF is, for `core`.
-MemEntry spuCodeEntry(const ImageBlock& b, uint32_t core);
+
+// The process's copy of an SPU ELF: one copy for each BPU core of the board, copy k at
+// block.memOff + k * stride (spu.cc says why).
+struct SpuCode {
+  ImageBlock block;
+  uint64_t stride = 0;
+  uint32_t copies = 0;
+};
+// Where the copy of the SPU ELF that `core` runs is.
+MemEntry spuCodeEntry(const SpuCode& code, uint32_t core);
 
 // The memory SPU calls use is made once per process and content, and kept until the process
-// exits (spu.cc says why): the copy of an SPU ELF with these bytes, and a block holding a
+// exits (spu.cc says why): the copies of an SPU ELF with these bytes, and a block holding a
 // variable table at offset 0 and an SPU table at kPage. Thread-safe.
-const ImageBlock& spuCodeCopy(const std::vector<uint8_t>& elf);
+const SpuCode& spuCodeCopy(const std::vector<uint8_t>& elf);
 const DevMem& spuTablesCopy(const std::vector<uint8_t>& vars, const std::vector<uint8_t>& table);
 uint64_t spuKeptBytes();   // what those hold
 
@@ -213,8 +221,8 @@ struct Model::Impl {
   std::string path;
   std::unique_ptr<detail::HbmFile> file;
   detail::ImageMap image;
-  // The process's copy of the file's SPU ELF, when it has one (spu.cc; never freed before exit).
-  const detail::ImageBlock* spuCode = nullptr;
+  // The process's copies of the file's SPU ELF, when it has one (spu.cc; never freed before exit).
+  const detail::SpuCode* spuCode = nullptr;
   std::vector<uint64_t> coreBase;   // see coreBaseValues()
   std::shared_ptr<Scratch> scratch;
   std::mutex mu;

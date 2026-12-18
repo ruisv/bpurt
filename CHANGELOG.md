@@ -14,6 +14,22 @@ version may change the ABI: the library's soname carries major and minor (`libbp
 
 ## [Unreleased]
 
+### Added
+- **SPU calls in nash-p files: nodes that call SPU code now run on the S600 too.** Each BPU core
+  gets a copy of the SPU code of its own, placed as the vendor runtime places them, because each
+  core's firmware links the copy it runs for the addresses that core sees, and the S600's four
+  cores see the same memory at four different addresses. On a one-core board this is the single
+  copy it always was. Checked on an S600 with five models with one SPU call each (two TopKs the
+  compiler built, three kernels of our own in a TopK's place):
+  - the descriptors and SPU tables built for cores 0, 2 and 3 are byte-identical to the vendor
+    runtime's;
+  - outputs are identical to the toolchain's simulator on all four cores, about 1,400 runs: one
+    core per process; one process on all four cores, with a graph per core, with `kAnyCore`
+    graphs on four threads, and loading, running and releasing on every core in turn; each copy
+    was linked by its own core, at that core's address;
+  - libdnn gives the same outputs. The model with a 900-of-4096 TopK: 1.41 ms on libdnn,
+    1.17 ms on bpurt (medians of 200 runs, alternating, the same harness for both).
+
 ## [0.2.0] — 2026-12-17
 
 Every model file on the test RDK S100P that the vendor runtime runs — BCDL's, BLLM's and the
