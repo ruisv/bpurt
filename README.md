@@ -4,7 +4,7 @@
 [![C++](https://img.shields.io/badge/C%2B%2B-17-00599C.svg)](CMakeLists.txt)
 [![Python](https://img.shields.io/badge/python-3.9%E2%80%933.14-3776AB.svg)](python/)
 [![Platform](https://img.shields.io/badge/platform-RDK%20S100%20%2F%20S100P%20%2F%20S600%20(aarch64)-0A7BBB.svg)](#运行环境要求)
-[![Version](https://img.shields.io/badge/version-0.2.1-informational.svg)](CHANGELOG.zh.md)
+[![Version](https://img.shields.io/badge/version-0.3.0-informational.svg)](CHANGELOG.zh.md)
 
 [English](README.en.md) | **简体中文**
 
@@ -144,7 +144,7 @@ cmake/          find_package(bpurt) 的配置、pkg-config、version.h 模板
 ```bash
 conda install -c https://mirrors.ruis.ai/conda -c conda-forge bpurt
 python -c "import bpurt; print(bpurt.__version__, bpurt.device())"
-# 锁定版本：conda install ... "bpurt=0.2.1"
+# 锁定版本：conda install ... "bpurt=0.3.0"
 ```
 
 | 包 | 内容 |
@@ -187,7 +187,7 @@ bpurt-run perf model.hbm --iters 200   # 随机输入：延迟（min / 中位数
 在 Python 里就是首屏那段代码；C++ 见下文[用法](#用法)。用 CMake 链接：
 
 ```cmake
-find_package(bpurt 0.2 CONFIG REQUIRED)
+find_package(bpurt 0.3 CONFIG REQUIRED)
 target_link_libraries(your_target PRIVATE bpurt::bpurt)
 ```
 
@@ -553,7 +553,7 @@ Python 包。CMake 选项：
 [`CONTRIBUTING.zh.md`](CONTRIBUTING.zh.md)。
 
 其他工程用 `find_package(bpurt)` 后链接 `bpurt::bpurt`，或者用 pkg-config `bpurt`。CMake 包按次版本
-兼容：0.2 的程序要 0.2.x 的库。
+兼容：0.3 的程序要 0.3.x 的库。
 
 ## 测试
 

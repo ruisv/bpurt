@@ -30,12 +30,12 @@ C++ 库（命名空间 `bpurt`）的完整参考。[`include/bpurt/`](../include
 `find_package(bpurt)` 提供 `bpurt::bpurt` 目标（头文件、库及其线程依赖）：
 
 ```cmake
-find_package(bpurt 0.2 CONFIG REQUIRED)
+find_package(bpurt 0.3 CONFIG REQUIRED)
 target_link_libraries(your_target PRIVATE bpurt::bpurt)
 ```
 
-或者用 pkg-config：`pkg-config --cflags --libs bpurt`。CMake 包按次版本兼容（0.2 接受 0.2.x），库的
-soname 带主、次版本号（`libbpurt.so.0.2`）：对着 0.1 编译的程序要为 0.2 重新编译。
+或者用 pkg-config：`pkg-config --cflags --libs bpurt`。CMake 包按次版本兼容（0.3 接受 0.3.x），库的
+soname 带主、次版本号（`libbpurt.so.0.3`）：对着 0.2 编译的程序要为 0.3 重新编译。
 
 libbpurt 私有地链接 libbpu；`runtime.h`、`stream.h`、`status.h`、`trace.h` 都不包含厂商头文件，所以
 对着 bpurt 编译的程序不需要 hobot 的头文件。bpurt 有意做成共享库：一个进程只能有**一份**，它持有 BPU
@@ -99,10 +99,10 @@ int main() try {
 ```cpp
 const char* version();   // 运行时加载的库的版本，"major.minor.patch"
 
-#define BPURT_VERSION        "0.2.1"   // 程序编译时对着的版本
+#define BPURT_VERSION        "0.3.0"   // 程序编译时对着的版本
 #define BPURT_VERSION_MAJOR  0
-#define BPURT_VERSION_MINOR  2
-#define BPURT_VERSION_PATCH  1
+#define BPURT_VERSION_MINOR  3
+#define BPURT_VERSION_PATCH  0
 ```
 
 `version()` 是运行时实际加载的库，可能比程序编译时的 `BPURT_VERSION` 新。

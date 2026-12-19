@@ -4,7 +4,7 @@
 [![C++](https://img.shields.io/badge/C%2B%2B-17-00599C.svg)](CMakeLists.txt)
 [![Python](https://img.shields.io/badge/python-3.9%E2%80%933.14-3776AB.svg)](python/)
 [![Platform](https://img.shields.io/badge/platform-RDK%20S100%20%2F%20S100P%20%2F%20S600%20(aarch64)-0A7BBB.svg)](#requirements)
-[![Version](https://img.shields.io/badge/version-0.2.1-informational.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.3.0-informational.svg)](CHANGELOG.md)
 
 **English** | [简体中文](README.md)
 
@@ -164,7 +164,7 @@ to compile on the board:
 ```bash
 conda install -c https://mirrors.ruis.ai/conda -c conda-forge bpurt
 python -c "import bpurt; print(bpurt.__version__, bpurt.device())"
-# pin it: conda install ... "bpurt=0.2.1"
+# pin it: conda install ... "bpurt=0.3.0"
 ```
 
 | Package | Contents |
@@ -210,7 +210,7 @@ In Python, the code at the top of this page is the whole program; for C++ see [U
 link with CMake:
 
 ```cmake
-find_package(bpurt 0.2 CONFIG REQUIRED)
+find_package(bpurt 0.3 CONFIG REQUIRED)
 target_link_libraries(your_target PRIVATE bpurt::bpurt)
 ```
 
@@ -615,7 +615,7 @@ board by `tools/ops/time_pack.py`, which writes each tile's time into the manife
 [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 Other projects use `find_package(bpurt)` and link `bpurt::bpurt`, or pkg-config `bpurt`. The CMake
-package is compatible within a minor version: a program built for 0.2 takes a 0.2.x library.
+package is compatible within a minor version: a program built for 0.3 takes a 0.3.x library.
 
 ## Tests
 

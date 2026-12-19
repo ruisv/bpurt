@@ -33,13 +33,13 @@ The umbrella header pulls in `runtime.h`, `stream.h`, `status.h` and `trace.h`:
 dependency):
 
 ```cmake
-find_package(bpurt 0.2 CONFIG REQUIRED)
+find_package(bpurt 0.3 CONFIG REQUIRED)
 target_link_libraries(your_target PRIVATE bpurt::bpurt)
 ```
 
 Or with pkg-config: `pkg-config --cflags --libs bpurt`. The CMake package is compatible within a
-minor version (0.2 takes 0.2.x), and the library's soname carries major and minor
-(`libbpurt.so.0.2`): a program built against 0.1 must be rebuilt for 0.2.
+minor version (0.3 takes 0.3.x), and the library's soname carries major and minor
+(`libbpurt.so.0.3`): a program built against 0.2 must be rebuilt for 0.3.
 
 libbpurt links libbpu privately; nothing in `runtime.h`, `stream.h`, `status.h` or `trace.h` includes
 a vendor header, so a program building against bpurt needs no hobot headers. bpurt is a shared library
@@ -109,10 +109,10 @@ int main() try {
 ```cpp
 const char* version();   // the loaded library's version, "major.minor.patch"
 
-#define BPURT_VERSION        "0.2.1"   // the version a program is compiled against
+#define BPURT_VERSION        "0.3.0"   // the version a program is compiled against
 #define BPURT_VERSION_MAJOR  0
-#define BPURT_VERSION_MINOR  2
-#define BPURT_VERSION_PATCH  1
+#define BPURT_VERSION_MINOR  3
+#define BPURT_VERSION_PATCH  0
 ```
 
 `version()` is the library loaded at run time, which may be newer than the `BPURT_VERSION` the

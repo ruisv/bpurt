@@ -5,7 +5,7 @@
 All notable changes to bpurt are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). While the major version is 0, a minor
-version may change the ABI: the library's soname carries major and minor (`libbpurt.so.0.2`).
+version may change the ABI: the library's soname carries major and minor (`libbpurt.so.0.3`).
 
 <!-- This file is published as it is: write it at a publishable register. No local filesystem
      paths, machine names or customer references, and no links to documents that are not
@@ -13,6 +13,12 @@ version may change the ABI: the library's soname carries major and minor (`libbp
      version and entry for entry. -->
 
 ## [Unreleased]
+
+## [0.3.0] — 2026-12-19
+
+The library's soname is now `libbpurt.so.0.3`: a program built against 0.2 must be rebuilt.
+Nothing in the 0.2 API was removed or changed, so rebuilding is all it takes; BLLM 0.13.0 and
+bcdl 0.12.1 are built against this version.
 
 ### Added
 - **`bpurt::ops`: int8 matrix multiply on the BPU's tensor engine, every element the exact int32
@@ -374,7 +380,8 @@ programs share one copy per process.
   compares every output element with the vendor's Python runtime.
 - **Packaging**: `find_package(bpurt)` (target `bpurt::bpurt`) and a pkg-config file.
 
-[Unreleased]: https://github.com/ruisv/bpurt/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/ruisv/bpurt/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/ruisv/bpurt/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/ruisv/bpurt/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/ruisv/bpurt/compare/ecc3a8cb9dfc776bd1b37b75f0dcc36258b8320d...v0.2.0
 [0.1.0]: https://github.com/ruisv/bpurt/tree/ecc3a8cb9dfc776bd1b37b75f0dcc36258b8320d

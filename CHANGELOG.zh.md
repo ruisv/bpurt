@@ -5,12 +5,17 @@
 bpurt 的所有重要变更都记录在这里。格式遵循
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)，版本号遵循
 [语义化版本](https://semver.org/spec/v2.0.0.html)。主版本号为 0 期间，次版本号的变化可能改变 ABI：
-库的 soname 带主、次版本号（`libbpurt.so.0.2`）。
+库的 soname 带主、次版本号（`libbpurt.so.0.3`）。
 
 <!-- 本文件原样发布：写的时候就要达到可公开发布的标准。不得出现本地文件系统路径、机器名、客户信息，
      也不得链接不随它一起发布的文档。中文版与英文版（CHANGELOG.md）逐版本、逐条目对应。 -->
 
 ## [Unreleased]
+
+## [0.3.0] — 2026-12-19
+
+库的 soname 改为 `libbpurt.so.0.3`：对着 0.2 编译的程序要重新编译。0.2 的接口没有删改，重新编译即可；
+BLLM 0.13.0 和 bcdl 0.12.1 就是对着这一版编译的。
 
 ### 新增
 - **`bpurt::ops`：在 BPU 的张量引擎上做 int8 矩阵乘，结果的每个元素都是精确的 int32 和**（`include/bpurt/ops.h`；
@@ -286,7 +291,8 @@ bpurt 的所有重要变更都记录在这里。格式遵循
   设了 `BPURT_REF_PYTHON` 时与厂商的 Python 运行时逐元素比较每个输出。
 - **打包**：`find_package(bpurt)`（目标 `bpurt::bpurt`）和 pkg-config 文件。
 
-[Unreleased]: https://github.com/ruisv/bpurt/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/ruisv/bpurt/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/ruisv/bpurt/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/ruisv/bpurt/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/ruisv/bpurt/compare/ecc3a8cb9dfc776bd1b37b75f0dcc36258b8320d...v0.2.0
 [0.1.0]: https://github.com/ruisv/bpurt/tree/ecc3a8cb9dfc776bd1b37b75f0dcc36258b8320d
