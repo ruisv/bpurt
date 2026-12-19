@@ -113,9 +113,11 @@ struct GraphInfo {
 /// Memory another allocator owns, for Buffer::wrap(): anything from the vendor's hb_mem
 /// allocators — UCP's hbUCPMalloc*, a hardware decoder's or the camera's frames. It is mapped
 /// for the BPU by its CPU address the way the vendor runtime maps them: the driver asks ION
-/// what the buffer is (a buffer whose pages lie in several ION regions takes the same path,
-/// though that case has not been tried on a board). Memory the driver does not know (plain
-/// malloc) is refused.
+/// what the buffer is. A buffer whose pages lie in several ION regions takes the same path: on
+/// an RDK S100P one of 5184 MiB over two regions gave the same outputs at its start, middle
+/// and end, but releasing it made the driver log "Failed to unmap previous" for the BPU's
+/// mapping, a line that has preceded a kernel crash on that board. Keep the buffers you wrap
+/// within one region. Memory the driver does not know (plain malloc) is refused.
 struct ExternalMemory {
   void* data = nullptr;   ///< the owner's CPU address of the first byte
   uint64_t size = 0;

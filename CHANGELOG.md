@@ -77,7 +77,11 @@ version may change the ABI: the library's soname carries major and minor (`libbp
   - When a task cannot be had at all, the error now says how many this process holds.
 - `bpurt_turn_test` (two multi-core graphs from two threads, at one priority and at two), and
   `bpurt_compare --wrap-regions` (inputs and outputs in one external buffer larger than an ION
-  region; no script runs it, see CONTRIBUTING).
+  region; no script runs it, see CONTRIBUTING). Run once on an S100P with a buffer of 5184 MiB
+  over two regions, the depth model's outputs were bit-identical at its start, middle and end,
+  but releasing the buffer made the driver log "Failed to unmap previous" for the BPU's mapping.
+  That line has preceded a kernel crash on that board, so the board was rebooted, and the
+  documentation of `ExternalMemory` now says to keep wrapped buffers within one region.
 
 ### Changed
 - **Nodes compiled for several cores overlap within a process when they run at one priority.** A
