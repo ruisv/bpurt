@@ -94,6 +94,7 @@ runtime is bpurt's reference, and the fallback of the programs built on it.
 | Interface | a C API (`hbDNNInferV2` + hbUCP tasks) | C++17 RAII classes + a Python package (numpy views) |
 | Asynchrony | submit and wait for UCP tasks | `submit()` / `wait()`; streams and events in the manner of CUDA |
 | S600 cores | the task is bound to a core before each run; "any core" lets UCP choose | `GraphOptions::core`, or `kAnyCore`: each run goes to this process's least busy core |
+| S600 on-chip L2 memory (L2M) | `HB_DNN_USER_DEFINED_L2M_SIZES` must split it per core before the runtime starts; held until the process ends | taken from the SRAM heap when a graph needs it, laid out as the vendor runtime lays it out, given back when the last graph using it goes; nothing to set |
 | Tools | `hrt_model_exec` | `bpurt-run`, `bputop`, a Perfetto timeline |
 | A file it does not know | — | refused at load, with the reason |
 
@@ -422,7 +423,7 @@ can crash the kernel.
 | Board | Files | Notes |
 |---|---|---|
 | S100P, S100 (1 BPU core) | nash-m, nash-e | |
-| S600 (4 BPU cores) | nash-p | including graphs compiled for several cores |
+| S600 (4 BPU cores) | nash-p | including graphs compiled for several cores, and with L2M (`max_l2m_size`) |
 
 - **CPU operators**:
   - MatMul (f32; 2-D, or with leading dimensions folded into one batch, batch broadcast
@@ -450,6 +451,14 @@ can crash the kernel.
   it needs, byte for byte as the vendor runtime builds them. nash-m and nash-p files, nodes
   compiled for one core or for several. On the S600 every core gets a copy of its own, as from the
   vendor runtime: each core's firmware links the copy it runs for the addresses that core sees.
+- **L2M**: the S600's BPU has 24 MiB of on-chip L2 memory, and graphs compiled with `max_l2m_size`
+  keep some of their temporaries there (a four-core graph one space per core, each core's task
+  addressing all four). bpurt takes it as the vendor runtime does — one 6 MiB partition per core from
+  hb_mem's SRAM heap, mapped for every core — lays the spaces out by the vendor's rule (in the order
+  the node lists them, each in the first partition with room for it, at the file's alignment), and
+  builds the task descriptors byte for byte as the vendor runtime does. A process has one L2M: graphs
+  that use it take turns, even on separate Scratches. The L2M belongs to the whole board: what one
+  process holds, no other can have, and building a graph that cannot get it throws `bpurt::Error`.
 - **File descriptions**: the configuration the vendor's LLM toolchain embeds in a language model
   (JSON, up to megabytes) — what `hbDNNGetHBMDesc` returns — is read by
   `Model::fileDescription()` without loading the file.
@@ -525,6 +534,18 @@ exactly a quarter of the runs, outputs bit-identical, and the throughput of hand
 | decode | 14.31 tok/s | **14.84 tok/s** |
 | BPU memory | 17711 MiB | **13476 MiB** (−24%) |
 | a turn with a 970-token prompt | 20.2 s | **12.7 s** |
+
+**Graphs with L2M (through BLLM, S600, PaddleOCR-VL-1.8's four-core build, vision tower and
+decoder both using L2M)**: four layout elements, best of 3 rounds each, the two runtimes
+alternated. libdnn as shipped (BLLM's CPU plugin off; these files have no CPU nodes, so the plugin
+changes nothing), its L2M split `6:6:6:6` as BLLM sets it. Replies to 145 layout elements word for
+word libdnn's.
+
+| | libdnn | bpurt |
+|---|---|---|
+| vision tower (one image) | 98–114 ms | **94–110 ms** |
+| first token | 172–253 ms | **167–247 ms** |
+| decode | 162–170 tok/s | **189–199 tok/s** (+17%) |
 
 **int8 matrix multiply** (`bpurt::ops`, every element the exact int32 sum), the whole call — copies
 into and out of BPU memory included — median, against `bpurt::ops`' own CPU kernel on all six cores;

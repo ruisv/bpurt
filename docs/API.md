@@ -398,7 +398,9 @@ Rules:
   anything on it, nor launch it on another stream, before then (wait for an event recorded after
   the launch, or synchronize the stream).
 - Graphs sharing a Scratch (by default, the graphs of one model) take turns even on different
-  streams; give them separate Scratches to run them at the same time.
+  streams; give them separate Scratches to run them at the same time. Graphs that use the S600's
+  on-chip L2 memory (files compiled with `max_l2m_size`) take turns with each other whatever their
+  Scratch: a process has one L2M.
 - Write an input, then clean it (or pass `clean_inputs=True`), before the launch that reads it runs.
 - Failures are sticky: once a launch or a host function fails, the stream skips its later launches
   and host functions, marks the events it records as failed, and `synchronize()` raises the first

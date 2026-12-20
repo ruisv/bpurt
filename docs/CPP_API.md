@@ -59,7 +59,8 @@ needs no BPU and no hobot library.
   `std::shared_ptr`; `Graph` and `Stream` are ordinary non-copyable objects. A `Graph` keeps its
   `Model` alive; a binding keeps its `Buffer` alive.
 - **Threads** — a `Graph` is not thread-safe: use it from one thread at a time. Other graphs may run
-  on other threads meanwhile; graphs sharing a `Scratch` take turns.
+  on other threads meanwhile; graphs sharing a `Scratch` take turns, and so do graphs that use the
+  S600's on-chip L2 memory (files compiled with `max_l2m_size`), whatever their `Scratch`.
 - **CPU caches** — BPU memory is cached by the CPU, and caches are not kept coherent for you. After
   the CPU wrote and before the BPU reads, *clean* (`Buffer::clean`, or
   `RunOptions::clean_inputs`); after the BPU wrote and before the CPU reads, *invalidate*

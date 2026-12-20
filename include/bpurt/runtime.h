@@ -168,7 +168,10 @@ class Buffer {
 /// Memory for the intermediate and temporary data of graphs that never run at the same
 /// time. A model's graphs share one by default; pass the same Scratch to graphs of
 /// different models to share across them. It grows to the largest graph attached to it;
-/// graphs using one Scratch take turns (run() holds its lock).
+/// graphs using one Scratch take turns (run() holds its lock). Temporaries a graph keeps in the
+/// S600's on-chip L2 memory (files compiled with max_l2m_size) are not in its Scratch: a process
+/// has one L2M, taken when a graph first needs it and given back when the last graph using it
+/// goes, and graphs that use it take turns with each other whatever their Scratch.
 class Scratch {
  public:
   static std::shared_ptr<Scratch> create();

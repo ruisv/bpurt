@@ -89,6 +89,11 @@ struct Slot {
   uint64_t size = 0;        // image planes: at the tightest strides
   uint64_t align = 0;       // the file's alignment for the space (0: none given)
   uint64_t scratchOff = 0;  // temporaries and intermediates: where in the scratch
+  // A temporary in the BPU's on-chip L2 memory (nash-p): which partition of the L2M arena
+  // holds it, and where in it (see L2mArena).
+  bool l2m = false;
+  uint32_t l2mPart = 0;
+  uint64_t l2mOff = 0;
 };
 
 // A rank-3 f32 tensor operand of a CPU node. slot -1 = a constant inside the model image.
@@ -136,10 +141,37 @@ struct Plan {
   std::vector<Region> regions;
   std::vector<Step> steps;
   uint64_t scratchBytes = 0;
+  uint32_t l2mParts = 0;           // L2M arena partitions the graph's temporaries need (0: none)
   std::vector<ImageInput> images;  // inputs whose strides are given at run time
 };
 
 Plan analyze(const HbmFile& f, uint32_t graph);
+
+// The BPU's on-chip L2 memory (L2M). An S600 (nash-p) has 24 MiB, which the vendor runtime
+// takes from hb_mem's SRAM heap as one partition per core (6 MiB each when
+// HB_DNN_USER_DEFINED_L2M_SIZES is 6:6:6:6) and maps for every core, so a task on any core
+// can use any partition. A graph compiled with max_l2m_size has temporaries there: four of
+// them for a four-core graph, each core's task addressing all four. The vendor runtime lays
+// a node's L2M temporaries out in the order the node lists them, each in the first partition
+// with room for it, packed at the file's alignment, every node starting from the beginning:
+// they are scratch, shared by every graph of the process (observed on the S600 with system
+// software 5.1.0; analyze() does the same). This module keeps one such arena per process,
+// its partitions allocated when a graph first needs them and given back when the last graph
+// using them goes; graphs whose runs use it take turns (`run`).
+constexpr uint32_t kL2mParts = 4;
+constexpr uint64_t kL2mPartBytes = 6ull << 20;
+
+struct L2mArena {
+  Gate run;                   // held by the graph whose run is using the arena
+  std::mutex mu;              // guards the fields below
+  DevMem parts[kL2mParts];
+  uint32_t users[kL2mParts] = {0, 0, 0, 0};   // graphs needing each partition
+  // Partitions 0 .. n-1 for one more graph, allocated where missing. Throws Error when the
+  // board cannot give them (nothing taken then).
+  void acquire(uint32_t n);
+  void release(uint32_t n);   // that graph is gone
+};
+L2mArena& l2mArena();
 
 // Where the bytes of a model's file sit in BPU memory. Usually the whole file is one block;
 // a large one is loaded as two (see Model::open): the constants on their own, the rest in

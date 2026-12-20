@@ -51,7 +51,8 @@ hobot 库。
 - **所有权** —— `Model`、`Buffer`、`Scratch` 由静态工厂函数创建，用 `std::shared_ptr` 持有；`Graph` 和
   `Stream` 是普通的不可拷贝对象。`Graph` 让它的 `Model` 保持存活；绑定让它的 `Buffer` 保持存活。
 - **线程** —— `Graph` 不是线程安全的：同一时间只在一个线程里用它。别的图可以同时在别的线程里跑；共用
-  一个 `Scratch` 的图轮流跑。
+  一个 `Scratch` 的图轮流跑，用到 S600 片上 L2 内存的图（用 `max_l2m_size` 编译的文件）不管用哪个
+  `Scratch` 也轮流跑。
 - **CPU 缓存** —— CPU 访问 BPU 内存经过缓存，bpurt 不替你保持一致。CPU 写完、BPU 读之前要 *clean*
   （`Buffer::clean`，或 `RunOptions::clean_inputs`）；BPU 写完、CPU 读之前要 *invalidate*（`run()` 默认
   替输出做）。

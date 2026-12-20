@@ -49,6 +49,9 @@
 //   --engine both|own|dnn   both (default): libdnn and ours in this process, libdnn first,
 //                           and libdnn again afterwards to show it still works
 //   --separate              libdnn in a child process instead (for models too large to hold twice)
+//                           Implied for a file with L2M temporaries (S600 max_l2m_size builds):
+//                           libdnn holds the L2M until its process ends. For such a file
+//                           HB_DNN_USER_DEFINED_L2M_SIZES is set to 6:6:6:6 unless already set.
 //   --plugin PATH           HB_NN_CUSTOM_LIB_PATH for libdnn (CPU kernels for its CPU nodes)
 //   --desc                  the file's own description against libdnn's hbDNNGetHBMDesc
 //   --threads N             CPU threads for our engine (0: default)
@@ -1049,6 +1052,18 @@ std::vector<std::vector<uint8_t>> graphOutputs(bpurt::Graph& g) {
   return v;
 }
 
+// Whether a file has temporaries in the BPU's on-chip L2 memory (S600 builds compiled with
+// max_l2m_size).
+bool usesL2m(const std::string& path) {
+  try {
+    const bpurt::detail::HbmFile f(path);
+    for (const auto& m : f.memspaces)
+      if (m.location == bpurt::detail::kLocL2m) return true;
+  } catch (const std::exception&) {
+  }
+  return false;
+}
+
 int failMode(const Args& a) {
   using bpurt::allocatedBytes;
   using bpurt::detail::liveTasks;
@@ -1113,6 +1128,11 @@ int failMode(const Args& a) {
     hook::failMemAllocation(1);
     bpurt::Graph x(model, g0);
   });
+  if (usesL2m(a.model))   // the descriptors' memory first, then the first L2M partition
+    expectError("graph built, its L2M refused", [&] {
+      hook::failMemAllocation(2);
+      bpurt::Graph x(model, g0);
+    });
 
   // ---- the first run: scratch, then the output buffers, then one task per BPU node
   std::vector<std::vector<uint8_t>> want;
@@ -1436,8 +1456,18 @@ int infoMode(const Args& a) {
 
 int main(int argc, char** argv) {
   std::setvbuf(stdout, nullptr, _IOLBF, 0);
-  const Args a = parse(argc, argv);
+  Args a = parse(argc, argv);
   if (!a.plugin.empty()) setenv("HB_NN_CUSTOM_LIB_PATH", a.plugin.c_str(), 1);
+  if (a.mode != "info" && usesL2m(a.model)) {
+    // libdnn runs such a file only with its L2M sizes given, before it starts (as the S600's
+    // four cores split the 24 MiB; BLLM sets the same). It then holds the L2M until its
+    // process ends, so ours can only get it once libdnn is gone: libdnn in a child.
+    setenv("HB_DNN_USER_DEFINED_L2M_SIZES", "6:6:6:6", 0);
+    if (a.engine == "both" && !a.child && !a.separate) {
+      a.separate = true;
+      std::printf("%s uses L2M: libdnn runs in a child process (--separate)\n", a.model.c_str());
+    }
+  }
   try {
     if (a.mode == "info") return infoMode(a);
     if (a.mode == "desc") {

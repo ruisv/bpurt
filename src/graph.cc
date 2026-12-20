@@ -167,6 +167,7 @@ struct Graph::Impl {
   RunOptions pendingOptions;
   Clock::time_point runStart, queuedAt;
   bool turnHeld = false;   // the queued step is a multi-core node: see multiCoreTurn()
+  uint32_t l2mParts = 0;   // L2M arena partitions this graph holds (its runs take the arena's turn)
 
   // GraphOptions::core == kAnyCore on a board with several cores: every one-core node has a
   // descriptor (and task) per core, and each run picks the core (see pickCore()).
@@ -186,7 +187,11 @@ struct Graph::Impl {
     freeTasks();
     devFree(slab);
     releaseTurn();
-    if (inFlight) Access::of(*scratch).run.unlock();
+    if (inFlight) {
+      if (l2mParts) l2mArena().run.unlock();
+      Access::of(*scratch).run.unlock();
+    }
+    if (l2mParts) l2mArena().release(l2mParts);
   }
 
   const HbmFile& file() const { return *m->file; }
@@ -277,6 +282,35 @@ std::atomic<int>* coreLoad() {
   return l;
 }
 }  // namespace
+
+L2mArena& detail::l2mArena() {
+  static L2mArena* a = new L2mArena;   // never destroyed, as above
+  return *a;
+}
+
+void detail::L2mArena::acquire(uint32_t n) {
+  if (n > kL2mParts) throw Error("L2M: " + std::to_string(n) + " partitions asked for; there are " + std::to_string(kL2mParts));
+  std::lock_guard<std::mutex> l(mu);
+  std::vector<uint32_t> made;
+  try {
+    for (uint32_t k = 0; k < n; ++k)
+      if (!parts[k].va) {
+        const std::string label = "bpurt_l2m_core" + std::to_string(k);
+        parts[k] = devAllocL2m(kL2mPartBytes, label.c_str());
+        made.push_back(k);
+      }
+  } catch (...) {
+    for (uint32_t k : made) devFree(parts[k]);
+    throw;
+  }
+  for (uint32_t k = 0; k < n; ++k) ++users[k];
+}
+
+void detail::L2mArena::release(uint32_t n) {
+  std::lock_guard<std::mutex> l(mu);
+  for (uint32_t k = 0; k < n && k < kL2mParts; ++k)
+    if (users[k] && --users[k] == 0) devFree(parts[k]);
+}
 
 // ---------------------------------------------------------------- build
 
@@ -444,7 +478,7 @@ void Graph::Impl::refresh() {
   if (sc.version != scratchVersion) {
     for (size_t i = 0; i < slots.size(); ++i) {
       const Slot& p = plan->slots[i];
-      if (p.kind == kMsTemporary || p.kind == kMsIntermediate) slots[i].place(sc.mem, p.scratchOff);
+      if ((p.kind == kMsTemporary && !p.l2m) || p.kind == kMsIntermediate) slots[i].place(sc.mem, p.scratchOff);
     }
     scratchVersion = sc.version;
   }
@@ -619,6 +653,16 @@ Graph::Graph(std::shared_ptr<Model> model, const std::string& name, GraphOptions
   d.threads = threads;
   d.prio = options.priority;
   d.build();
+  if (d.plan->l2mParts) {
+    L2mArena& a = l2mArena();
+    a.acquire(d.plan->l2mParts);
+    d.l2mParts = d.plan->l2mParts;
+    std::lock_guard<std::mutex> l(a.mu);
+    for (size_t i = 0; i < d.slots.size(); ++i) {
+      const Slot& p = d.plan->slots[i];
+      if (p.l2m) d.slots[i].place(a.parts[p.l2mPart], p.l2mOff);
+    }
+  }
 }
 
 Graph::~Graph() = default;
@@ -914,6 +958,9 @@ void Graph::submit(const RunOptions& options) {
   if (d.inFlight) throw Error("graph " + d.plan->info.name + ": submitted twice without wait()");
   Gate& gate = Access::of(*d.scratch).run;
   gate.lock();
+  // L2M is scratch shared by the process's graphs: one run at a time uses it. Taken after
+  // the scratch's turn, always in that order.
+  if (d.l2mParts) l2mArena().run.lock();
   try {
     if (!d.configured) d.configure();
     else d.refresh();
@@ -933,6 +980,7 @@ void Graph::submit(const RunOptions& options) {
     if (!d.plan->steps.empty() && d.plan->steps[0].bpu) d.submitStep(0);
   } catch (...) {
     d.dropLoad();
+    if (d.l2mParts) l2mArena().run.unlock();
     gate.unlock();
     throw;
   }
@@ -948,11 +996,13 @@ void Graph::wait() {
   } catch (...) {
     d.dropLoad();
     d.inFlight = false;
+    if (d.l2mParts) l2mArena().run.unlock();
     gate.unlock();
     throw;
   }
   d.dropLoad();
   d.inFlight = false;
+  if (d.l2mParts) l2mArena().run.unlock();
   gate.unlock();
 }
 

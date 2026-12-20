@@ -253,8 +253,13 @@ Plan analyze(const HbmFile& f, uint32_t gi) {
     const Memspace& m = f.memspaces[ms];
     if (m.unknown) refuse("memory space " + m.name + " has fields this reader does not know");
     if (m.location == kLocL1m) continue;   // on-chip memory the hardware addresses itself
-    if (m.location != kLocDdr) {
-      refuse("memory space " + m.name + " is not in DDR");
+    const bool l2m = m.location == kLocL2m;   // the BPU's on-chip L2 memory, see L2mArena
+    if (l2m && (f.marchName != "nash-p" || m.kind != kMsTemporary)) {
+      refuse("memory space " + m.name + " is in L2M, which is only known as nash-p scratch (temporary) memory");
+      continue;
+    }
+    if (m.location != kLocDdr && !l2m) {
+      refuse("memory space " + m.name + " is in location " + std::to_string(m.location) + ", which this module does not know");
       continue;
     }
     if (m.kind == kMsConstant) continue;   // the model image
@@ -271,6 +276,7 @@ Plan analyze(const HbmFile& f, uint32_t gi) {
     s.image = image;
     s.size = m.size;
     s.align = m.alignment;
+    s.l2m = l2m;
     p.slots.push_back(s);
   }
 
@@ -367,6 +373,7 @@ Plan analyze(const HbmFile& f, uint32_t gi) {
     const Memspace& m = f.memspaces[v.memspace];
     r->slot = m.kind == kMsConstant ? -1 : p.slotOf[v.memspace];
     if (m.kind != kMsConstant && r->slot < 0) return false;
+    if (r->slot >= 0 && p.slots[r->slot].l2m) return false;   // BPU scratch; the vendor runtime keeps CPU nodes out of it too
     r->off = v.offset;
     r->span = ty.memSize;
     // The kernel reads and writes through raw pointers: the operand must lie inside its space.
@@ -517,7 +524,7 @@ Plan analyze(const HbmFile& f, uint32_t gi) {
   // ---- scratch layout: intermediates side by side, then the temporaries
   // Every space starts on a page of the scratch; no file seen asks for more than that.
   for (const auto& s : p.slots)
-    if ((s.kind == kMsIntermediate || s.kind == kMsTemporary) && s.align > kPage)
+    if ((s.kind == kMsIntermediate || (s.kind == kMsTemporary && !s.l2m)) && s.align > kPage)
       refuse("memory space " + f.memspaces[s.ms].name + " needs " + std::to_string(s.align) +
              "-byte alignment; scratch spaces are placed on 4 KiB boundaries");
   uint64_t inter = 0;
@@ -537,7 +544,7 @@ Plan analyze(const HbmFile& f, uint32_t gi) {
     uint64_t off = 0;
     for (uint32_t ms : f.nodes[ni].memspaces) {
       const int32_t s = p.slotOf[ms];
-      if (s < 0 || p.slots[s].kind != kMsTemporary) continue;
+      if (s < 0 || p.slots[s].kind != kMsTemporary || p.slots[s].l2m) continue;
       if (tOff[s] >= 0 && (uint64_t)tOff[s] != off) clash = true;
       if (tOff[s] < 0) tOff[s] = (int64_t)off;
       off += alignUp(p.slots[s].size, kPage);
@@ -546,15 +553,47 @@ Plan analyze(const HbmFile& f, uint32_t gi) {
   }
   if (clash) tMax = 0;
   for (size_t s = 0; s < p.slots.size(); ++s)
-    if (p.slots[s].kind == kMsTemporary && (clash || tOff[s] < 0)) {   // each gets its own room
+    if (p.slots[s].kind == kMsTemporary && !p.slots[s].l2m && (clash || tOff[s] < 0)) {   // each gets its own room
       tOff[s] = (int64_t)tMax;
       tMax += alignUp(p.slots[s].size, kPage);
     }
   const uint64_t tempBase = alignUp(inter, kPage);
   for (size_t s = 0; s < p.slots.size(); ++s)
-    if (p.slots[s].kind == kMsTemporary) p.slots[s].scratchOff = tempBase + (uint64_t)tOff[s];
+    if (p.slots[s].kind == kMsTemporary && !p.slots[s].l2m) p.slots[s].scratchOff = tempBase + (uint64_t)tOff[s];
   info.temporary_bytes = tMax;
   p.scratchBytes = tempBase + tMax;
+
+  // ---- L2M temporaries: as the vendor runtime lays them out (see L2mArena). Each node in
+  // turn from an empty arena: in the order the node lists them, each in the first partition
+  // with room left, at the space's alignment.
+  std::vector<bool> placed(p.slots.size(), false);
+  for (uint32_t ni : p.bpuNodes) {
+    uint64_t used[kL2mParts] = {0, 0, 0, 0};
+    for (uint32_t ms : f.nodes[ni].memspaces) {
+      const int32_t s = p.slotOf[ms];
+      if (s < 0 || !p.slots[s].l2m) continue;
+      Slot& sl = p.slots[s];
+      if (placed[s]) {   // never seen: a node's L2M spaces have been its own
+        refuse("L2M space " + f.memspaces[ms].name + " is used by more than one BPU node");
+        continue;
+      }
+      placed[s] = true;
+      const uint64_t a = std::max<uint64_t>(sl.align, 1);
+      uint32_t k = 0;
+      while (k < kL2mParts && alignUp(used[k], a) + sl.size > kL2mPartBytes) ++k;
+      if (k == kL2mParts) {
+        refuse("L2M space " + f.memspaces[ms].name + " (" + std::to_string(sl.size) + " bytes) does not fit the " +
+               std::to_string(kL2mParts) + " partitions of " + std::to_string(kL2mPartBytes >> 20) + " MiB the S600's L2M is used as");
+        continue;
+      }
+      sl.l2mPart = k;
+      sl.l2mOff = alignUp(used[k], a);
+      used[k] = sl.l2mOff + sl.size;
+      p.l2mParts = std::max(p.l2mParts, k + 1);
+    }
+  }
+  for (size_t s = 0; s < p.slots.size(); ++s)
+    if (p.slots[s].l2m && !placed[s]) refuse("L2M space " + f.memspaces[p.slots[s].ms].name + " is used by no BPU node");
   return p;
 }
 

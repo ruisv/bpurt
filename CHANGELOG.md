@@ -14,6 +14,35 @@ version may change the ABI: the library's soname carries major and minor (`libbp
 
 ## [Unreleased]
 
+The ABI is unchanged (`libbpurt.so.0.3`): programs built against 0.3.0 — BLLM 0.13.0 and bcdl
+0.12.1 among them — use this version without being rebuilt.
+
+### Added
+- **The S600's on-chip L2 memory (L2M): graphs compiled with `max_l2m_size` run.** The S600's BPU
+  has 24 MiB of it, and such a graph keeps some temporaries there; a graph compiled for four cores
+  has one such space per core, and each core's task addresses all four. These graphs used to be
+  refused ("memory space region_6000 is not in DDR"), so BLLM ran them on libdnn, which needs
+  `HB_DNN_USER_DEFINED_L2M_SIZES` set before it starts. bpurt now takes the L2M as the vendor
+  runtime does: one 6 MiB partition per core from hb_mem's SRAM heap, mapped for every core, and
+  the spaces laid out by the vendor's rule (in the order the node lists them, each in the first
+  partition with room for it, at the file's alignment, every node from the start). Nothing has to
+  be set.
+  - A process has one L2M, taken when a graph first needs it and given back when the last graph
+    using it goes. Graphs that use it take turns with each other whatever their Scratch.
+  - The L2M belongs to the whole board: what one process holds, no other can have. A Graph that
+    cannot get it throws `bpurt::Error` when it is built. The vendor runtime keeps its share until
+    its process ends.
+  - Checked on an S600 (system software 5.1.0) against samples compiled for one, two and four
+    cores: the 17 task descriptors the vendor runtime built for them, byte for byte; their outputs,
+    bit for bit, also from two threads at once; the failure paths; 300 runs in a row.
+  - PaddleOCR-VL-1.8's four-core build through BLLM: replies to 145 layout elements word for word
+    libdnn's, decode 162–170 → 189–199 tok/s, the vision tower 98–114 → 94–110 ms per image.
+
+### Changed
+- `bpurt_compare` runs libdnn in a child process for a file with L2M temporaries, because libdnn
+  holds the L2M until its process ends. It sets `HB_DNN_USER_DEFINED_L2M_SIZES=6:6:6:6` unless that
+  is already set. `--fail` also makes the L2M allocation fail.
+
 ## [0.3.0] — 2026-12-19
 
 The library's soname is now `libbpurt.so.0.3`: a program built against 0.2 must be rebuilt.

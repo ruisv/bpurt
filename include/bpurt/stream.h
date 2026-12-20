@@ -25,7 +25,9 @@
 //     event recorded after the launch, or synchronize the stream). The Graph itself must
 //     outlive its launches; buffers passed in LaunchArgs are kept alive by the stream.
 //   * Graphs sharing a Scratch (by default, the graphs of one model) take turns even on
-//     different streams; give them separate Scratches to run them at the same time.
+//     different streams; give them separate Scratches to run them at the same time. Graphs
+//     that use the S600's on-chip L2 memory (max_l2m_size builds) take turns with each other
+//     whatever their Scratch: a process has one L2M.
 //   * Write an input, then clean() it (or set RunOptions::clean_inputs), before the launch
 //     that reads it runs. Outputs are invalidated as RunOptions says.
 //   * Failures are sticky: once a launch or a host function throws, the stream skips its

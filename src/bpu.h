@@ -26,6 +26,7 @@ struct DevMem {
   uint64_t host = 0;   // host-side IOVA (what the BPU's task manager uses), core 0
   uint64_t bpuVa = 0;  // the address the descriptors carry (the one libbpu knows): `va`
   uint64_t mapBase = 0, mapSize = 0;   // external memory: libbpu's mapping of it, else 0
+  bool sram = false;   // on-chip L2 memory from devAllocL2m: devFree also gives it back
   // dev / host per core. On a board with several cores every allocation is mapped for each
   // of them, under addresses that may differ from core to core (BPU_SHARED makes the
   // device side the same; the host side can still differ).
@@ -44,6 +45,12 @@ void devFree(DevMem& m);   // no-op on an empty or already released allocation
 // all of it — scattered pages included — for the core. devFree unmaps; several mappings of
 // one buffer coexist. Throws Error for memory libbpu does not recognise (plain malloc).
 DevMem devMapExternal(uint64_t va, uint64_t size);
+// The BPU's on-chip L2 memory (L2M; the S600 has 24 MiB): `size` bytes of it, taken the way
+// the vendor runtime takes it — from the SRAM heap of hb_mem, the vendor's memory library
+// under libbpu — and mapped for every core like external memory. Neither zeroed nor
+// cleaned: the CPU never touches it. Throws Error when the heap cannot give that much
+// (another process may hold it) or the board has none.
+DevMem devAllocL2m(uint64_t size, const char* label);
 void devClean(uint64_t va, uint64_t size);
 void devInvalidate(uint64_t va, uint64_t size);
 uint64_t devIovaOf(uint64_t va, uint32_t core = 0);   // libbpu's own lookup, used to cross-check
@@ -89,7 +96,7 @@ uint64_t liveTasks();
 
 // Test hooks for the error paths: the n-th devAlloc / taskAlloc from now on (1: the next
 // one) fails the way an exhausted driver would make it fail, without asking the driver;
-// 0 disarms. Running the board out of memory for real is not an option: when the kernel's
+// 0 disarms. devAllocL2m counts as a devAlloc. Running the board out of memory for real is not an option: when the kernel's
 // scatter-gather ION allocator fails with nothing left, it has been seen to oops.
 void failMemAllocation(uint32_t n);
 void failTaskAllocation(uint32_t n, uint32_t count = 1);   // `count` allocations in a row from the n-th

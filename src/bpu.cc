@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <dlfcn.h>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -24,6 +25,8 @@ struct Registry {
   std::mutex mu;
   std::unordered_map<uint64_t, uint64_t> mem;   // va -> size
   std::vector<std::pair<uint64_t, uint64_t>> maps;   // external memory mapped (base, size)
+  std::unordered_set<uint64_t> sram;   // L2M buffers from hb_mem's SRAM heap (CPU address)
+  bool hbMemOpen = false;              // this module's own reference to hb_mem, see HbMem
   std::unordered_set<uint64_t> tasks;
   uint64_t bytes = 0;
   bool coreOpen[kMaxCores] = {false, false, false, false};
@@ -161,6 +164,105 @@ DevMem devMapExternal(uint64_t va, uint64_t size) {
   return m;
 }
 
+namespace {
+
+// hb_mem (libhbmem) is the vendor's memory library; libbpu allocates through it, so it is in
+// every process this module runs in. Its SRAM heap is where the vendor runtime takes L2M
+// from. Looked up at run time: the library then needs no hb_mem header, and a board without
+// the heap never reaches it.
+struct HbMemBuf {   // hb_mem_common_buf_t
+  int32_t fd = 0, share_id = 0;
+  int64_t flags = 0;
+  uint64_t size = 0;
+  uint8_t* virt_addr = nullptr;
+  uint64_t phys_addr = 0, offset = 0;
+};
+struct HbMem {
+  int32_t (*alloc)(uint64_t* sizes, int64_t* flags, uint32_t num, const char* label, bool shared, HbMemBuf* buf) = nullptr;
+  int32_t (*free)(uint64_t va) = nullptr;
+  // The module is reference-counted (open twice, close once: still open). This module holds a
+  // reference of its own while it has SRAM, so that whoever else opened it (libbpu) closing
+  // first, at exit, cannot take it away from under the buffers.
+  int32_t (*open)() = nullptr;
+  int32_t (*close)() = nullptr;
+};
+const HbMem& hbMem() {
+  static const HbMem h = [] {
+    HbMem x;
+    void* lib = dlopen("libhbmem.so.1", RTLD_NOW | RTLD_NOLOAD);
+    if (!lib) lib = dlopen("libhbmem.so.1", RTLD_NOW);
+    if (lib) {
+      x.alloc = reinterpret_cast<decltype(x.alloc)>(dlsym(lib, "hb_mem_scatter_alloc_com_buf_with_label"));
+      x.free = reinterpret_cast<decltype(x.free)>(dlsym(lib, "hb_mem_free_buf_with_vaddr"));
+      x.open = reinterpret_cast<decltype(x.open)>(dlsym(lib, "hb_mem_module_open"));
+      x.close = reinterpret_cast<decltype(x.close)>(dlsym(lib, "hb_mem_module_close"));
+    }
+    return x;
+  }();
+  return h;
+}
+
+// What the vendor runtime asks hb_mem for when it takes L2M (seen on the S600, system
+// software 5.1.0): the SRAM heap, cached, for the BPU, read and written by the CPU.
+constexpr int64_t kSramFlags = 0x200000000ll   // HB_MEM_USAGE_PRIV_HEAP_SRAM
+                             | 0x4000000ll     // HB_MEM_USAGE_CACHED
+                             | 0x2000ll        // HB_MEM_USAGE_HW_BPU
+                             | 0x10ll | 0x1ll; // CPU write often, read often
+
+// Hand an SRAM buffer back to hb_mem unless shutdown already did.
+void freeSram(uint64_t va) {
+  Registry& r = reg();
+  {
+    std::lock_guard<std::mutex> l(r.mu);
+    if (!r.sram.erase(va)) return;
+  }
+  hbMem().free(va);
+}
+
+}  // namespace
+
+DevMem devAllocL2m(uint64_t size, const char* label) {
+  const HbMem& h = hbMem();
+  if (!h.alloc || !h.free || !h.open || !h.close) throw Error("L2M: hb_mem has no SRAM allocator in this process");
+  Registry& r = reg();
+  bool fail = false;
+  {
+    std::lock_guard<std::mutex> l(r.mu);
+    ensureLive(r);
+    ensureAtexit(r);
+    fail = r.failMemIn && --r.failMemIn == 0;   // the test hook counts these with devAlloc's
+    if (!fail && !r.hbMemOpen) {
+      const int32_t rc = h.open();
+      if (rc != 0) throw Error("L2M: hb_mem_module_open failed (" + std::to_string(rc) + ")");
+      r.hbMemOpen = true;
+    }
+  }
+  if (fail) throw Error("L2M: allocation refused (test hook)");
+  // In whole 64 KiB pages, the board's page size.
+  uint64_t n = ((size ? size : 1) + 0xffff) & ~uint64_t(0xffff);
+  int64_t flags = kSramFlags;
+  HbMemBuf b;
+  // One piece, shared: as the vendor runtime allocates it.
+  const int32_t rc = h.alloc(&n, &flags, 1, label, true, &b);
+  if (rc != 0 || !b.virt_addr)
+    throw Error("L2M: " + std::to_string(n) + " bytes of the BPU's L2 memory could not be had (hb_mem error " +
+                std::to_string(rc) + "); another process may hold it");
+  const uint64_t va = reinterpret_cast<uint64_t>(b.virt_addr);
+  {
+    std::lock_guard<std::mutex> l(r.mu);
+    r.sram.insert(va);
+  }
+  DevMem m;
+  try {
+    m = devMapExternal(va, n);
+  } catch (...) {
+    freeSram(va);
+    throw;
+  }
+  m.sram = true;
+  return m;
+}
+
 void devFree(DevMem& m) {
   if (m.mapSize) {
     Registry& r = reg();
@@ -175,6 +277,7 @@ void devFree(DevMem& m) {
         }
     }
     if (live) hb_bpu_unmap(hb_bpu_map_t{m.mapBase, m.mapSize});
+    if (m.sram) freeSram(m.va);
     m = DevMem{};
     return;
   }
@@ -351,6 +454,8 @@ void releaseAll() {
   std::vector<std::pair<uint64_t, uint64_t>> maps;
   std::unordered_map<uint64_t, uint64_t> mem;
   std::vector<hb_bpu_core_t> cores;
+  std::unordered_set<uint64_t> sram;
+  bool hbMemOpen = false;
   {
     std::lock_guard<std::mutex> l(r.mu);
     if (r.released) return;
@@ -358,6 +463,9 @@ void releaseAll() {
     tasks.swap(r.tasks);
     maps.swap(r.maps);
     mem.swap(r.mem);
+    sram.swap(r.sram);
+    hbMemOpen = r.hbMemOpen;
+    r.hbMemOpen = false;
     r.bytes = 0;
     for (uint32_t c = 0; c < kMaxCores; ++c)
       if (r.coreOpen[c]) {
@@ -376,6 +484,8 @@ void releaseAll() {
   }
   for (const auto& mp : maps) hb_bpu_unmap(hb_bpu_map_t{mp.first, mp.second});   // before the core closes
   for (const auto& m : mem) hb_bpu_mem_free(m.first);
+  for (uint64_t va : sram) hbMem().free(va);
+  if (hbMemOpen) hbMem().close();
   for (const auto& c : cores) hb_bpu_core_close(c);
 }
 
