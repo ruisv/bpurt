@@ -110,10 +110,10 @@ int main() try {
 ```cpp
 const char* version();   // the loaded library's version, "major.minor.patch"
 
-#define BPURT_VERSION        "0.3.0"   // the version a program is compiled against
+#define BPURT_VERSION        "0.3.1"   // the version a program is compiled against
 #define BPURT_VERSION_MAJOR  0
 #define BPURT_VERSION_MINOR  3
-#define BPURT_VERSION_PATCH  0
+#define BPURT_VERSION_PATCH  1
 ```
 
 `version()` is the library loaded at run time, which may be newer than the `BPURT_VERSION` the

@@ -12,6 +12,8 @@ bpurt 的所有重要变更都记录在这里。格式遵循
 
 ## [Unreleased]
 
+## [0.3.1] — 2026-12-20
+
 ABI 没有变（`libbpurt.so.0.3`）：对着 0.3.0 编译的程序（包括 BLLM 0.13.0 和 bcdl 0.12.1）不用重新编译
 就能用这个版本。
 
@@ -314,7 +316,8 @@ BLLM 0.13.0 和 bcdl 0.12.1 就是对着这一版编译的。
   设了 `BPURT_REF_PYTHON` 时与厂商的 Python 运行时逐元素比较每个输出。
 - **打包**：`find_package(bpurt)`（目标 `bpurt::bpurt`）和 pkg-config 文件。
 
-[Unreleased]: https://github.com/ruisv/bpurt/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/ruisv/bpurt/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/ruisv/bpurt/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/ruisv/bpurt/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/ruisv/bpurt/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/ruisv/bpurt/compare/ecc3a8cb9dfc776bd1b37b75f0dcc36258b8320d...v0.2.0

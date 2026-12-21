@@ -100,10 +100,10 @@ int main() try {
 ```cpp
 const char* version();   // 运行时加载的库的版本，"major.minor.patch"
 
-#define BPURT_VERSION        "0.3.0"   // 程序编译时对着的版本
+#define BPURT_VERSION        "0.3.1"   // 程序编译时对着的版本
 #define BPURT_VERSION_MAJOR  0
 #define BPURT_VERSION_MINOR  3
-#define BPURT_VERSION_PATCH  0
+#define BPURT_VERSION_PATCH  1
 ```
 
 `version()` 是运行时实际加载的库，可能比程序编译时的 `BPURT_VERSION` 新。

@@ -14,6 +14,8 @@ version may change the ABI: the library's soname carries major and minor (`libbp
 
 ## [Unreleased]
 
+## [0.3.1] — 2026-12-20
+
 The ABI is unchanged (`libbpurt.so.0.3`): programs built against 0.3.0 — BLLM 0.13.0 and bcdl
 0.12.1 among them — use this version without being rebuilt.
 
@@ -409,7 +411,8 @@ programs share one copy per process.
   compares every output element with the vendor's Python runtime.
 - **Packaging**: `find_package(bpurt)` (target `bpurt::bpurt`) and a pkg-config file.
 
-[Unreleased]: https://github.com/ruisv/bpurt/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/ruisv/bpurt/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/ruisv/bpurt/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/ruisv/bpurt/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/ruisv/bpurt/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/ruisv/bpurt/compare/ecc3a8cb9dfc776bd1b37b75f0dcc36258b8320d...v0.2.0
